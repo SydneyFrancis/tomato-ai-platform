@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import time
 from typing import Any
@@ -13,6 +12,13 @@ try:
     from fastapi.responses import ORJSONResponse as JSONResponse
 except ImportError:
     from fastapi.responses import JSONResponse
+
+try:
+    import orjson
+    _loads = orjson.loads
+except ImportError:
+    import json
+    _loads = json.loads
 
 import asyncio
 
@@ -41,7 +47,8 @@ async def handle_completions(
     budget_remaining = int(budget_str) if budget_str.isdigit() else None
     chaos_fail = _parse_chaos(chaos)
 
-    body = await request.json()
+    raw = await request.body()
+    body = _loads(raw)
     req = parse_chat_request(body)
     req["model"] = router.resolve_model(req["model"])
 

@@ -1,13 +1,11 @@
 # Production stack with Caddy for automatic HTTPS.
+# Uses host networking between services for lowest latency.
 name: tomato
 
 services:
   caddy:
     image: caddy:2-alpine
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+    network_mode: host
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -19,6 +17,7 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    network_mode: host
     volumes:
       - redis-data:/data
     healthcheck:
@@ -30,26 +29,69 @@ services:
 
   mock-provider:
     build: ../services/mock-provider
+    network_mode: host
     environment:
       LISTEN_ADDR: ":9000"
       MOCK_FIRST_TOKEN_MS: "50"
       MOCK_TOKEN_MS: "10"
     restart: unless-stopped
 
+  ai-service:
+    build: ../services/ai-service
+    network_mode: host
+    environment:
+      TOMATO_REDIS_URL: redis://127.0.0.1:6379/0
+      TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      TOMATO_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      TOMATO_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TOMATO_MOCK_PROVIDER_URL: http://127.0.0.1:9000
+      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-mock}
+      TOMATO_TEST_HOOKS: "0"
+      TOMATO_CACHE_ENABLED: "true"
+      TOMATO_GUARDRAILS_ENABLED: "true"
+      WEB_CONCURRENCY: ${AI_WORKERS:-4}
+    depends_on:
+      redis:
+        condition: service_healthy
+      mock-provider:
+        condition: service_started
+    restart: unless-stopped
+
+  platform:
+    build: ../services/platform
+    network_mode: host
+    environment:
+      TOMATO_REDIS_URL: redis://127.0.0.1:6379/0
+      TOMATO_ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
+      TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      TOMATO_TEST_HOOKS: "0"
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   gateway:
     build: ../services/gateway
+    network_mode: host
     environment:
       LISTEN_ADDR: ":8080"
-      REDIS_URL: redis://redis:6379/0
-      AI_SERVICE_URL: ${AI_SERVICE_URL:-http://mock-provider:9000}
+      REDIS_URL: redis://127.0.0.1:6379/0
+      AI_SERVICE_URL: http://127.0.0.1:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       LOG_LEVEL: info
       TOMATO_TEST_HOOKS: "0"
     depends_on:
       redis:
         condition: service_healthy
-      mock-provider:
+      ai-service:
         condition: service_started
+    restart: unless-stopped
+
+  admin-ui:
+    build: ../services/admin-ui
+    network_mode: host
+    depends_on:
+      - platform
     restart: unless-stopped
 
 volumes:

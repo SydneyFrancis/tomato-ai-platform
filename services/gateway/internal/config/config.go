@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,7 @@ type Config struct {
 	RedisURL              string
 	RedisPoolSize         int
 	AIServiceURL          string
+	AIServiceHTTPBase     string // HTTP base URL for requests (differs from AIServiceURL when using Unix sockets)
 	InternalToken         string
 	MaxBodyBytes          int64
 	UpstreamHeaderTimeout time.Duration
@@ -44,6 +46,11 @@ func Load() (Config, error) {
 		AIServiceURL: str("AI_SERVICE_URL", defaultAIServiceURL),
 		TraceStream:  str("TRACE_STREAM", defaultTraceStream),
 		LogLevel:     str("LOG_LEVEL", defaultLogLevel),
+	}
+	if strings.HasPrefix(cfg.AIServiceURL, "unix://") {
+		cfg.AIServiceHTTPBase = "http://localhost"
+	} else {
+		cfg.AIServiceHTTPBase = cfg.AIServiceURL
 	}
 	cfg.TestHooks = os.Getenv("TOMATO_TEST_HOOKS") == "1"
 	cfg.InternalToken = os.Getenv("INTERNAL_TOKEN")

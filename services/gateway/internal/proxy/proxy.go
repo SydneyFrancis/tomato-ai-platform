@@ -116,14 +116,22 @@ func New(cfg config.Config, deps Deps) *Handler {
 }
 
 // NewUpstreamClient is the production Upstream: a pooled HTTP client.
-func NewUpstreamClient(headerTimeout time.Duration) *http.Client {
+// If aiServiceURL starts with "unix://", connect via Unix socket instead of TCP.
+func NewUpstreamClient(headerTimeout time.Duration, aiServiceURL string) *http.Client {
 	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
 		MaxIdleConns:          maxIdleConns,
 		MaxIdleConnsPerHost:   maxIdleConns,
 		IdleConnTimeout:       idleConnTimeout,
 		ResponseHeaderTimeout: headerTimeout,
 		DisableCompression:    true,
+	}
+	if strings.HasPrefix(aiServiceURL, "unix://") {
+		sockPath := strings.TrimPrefix(aiServiceURL, "unix://")
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "unix", sockPath)
+		}
+	} else {
+		transport.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
 	}
 	return &http.Client{Transport: transport}
 }
@@ -186,7 +194,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, ev, start, http.StatusBadRequest, "invalid_request", "Could not prepare request.")
 		return
 	}
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.cfg.AIServiceURL+upstreamPath, bytes.NewReader(forward))
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.cfg.AIServiceHTTPBase+upstreamPath, bytes.NewReader(forward))
 	if err != nil {
 		h.reject(w, ev, start, http.StatusBadGateway, "upstream_unavailable", "Could not reach ai-service.")
 		return

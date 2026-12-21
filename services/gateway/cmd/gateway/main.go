@@ -64,7 +64,7 @@ func main() {
 
 	handler := proxy.New(cfg, proxy.Deps{
 		Limiter:  limiter,
-		Upstream: proxy.NewUpstreamClient(cfg.UpstreamHeaderTimeout),
+		Upstream: proxy.NewUpstreamClient(cfg.UpstreamHeaderTimeout, cfg.AIServiceURL),
 		Traces:   traces,
 		Log:      log,
 	})

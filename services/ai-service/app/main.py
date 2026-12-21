@@ -65,10 +65,7 @@ async def _shutdown() -> None:
         await _redis.aclose()
 
 
-@app.middleware("http")
-async def _auth_middleware(request: Request, call_next):
-    if request.url.path.startswith("/health"):
-        return await call_next(request)
+async def _check_internal_token(request: Request):
     if settings.internal_token:
         token = request.headers.get("X-Tomato-Internal-Token", "")
         if token != settings.internal_token:
@@ -76,11 +73,14 @@ async def _auth_middleware(request: Request, call_next):
                 {"error": {"message": "Invalid internal token", "type": "auth", "code": "unauthorized"}},
                 status_code=401,
             )
-    return await call_next(request)
+    return None
 
 
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
+    denied = await _check_internal_token(request)
+    if denied:
+        return denied
     return await handle_completions(
         request, _router, _cache, _redis, settings.guardrails_enabled
     )
