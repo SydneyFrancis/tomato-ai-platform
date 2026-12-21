@@ -9,4 +9,4 @@ COPY app/ app/
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${TOMATO_LISTEN_PORT:-8000} --loop uvloop --workers ${WEB_CONCURRENCY:-1}"]

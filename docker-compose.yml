@@ -39,6 +39,7 @@ services:
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
       TOMATO_CACHE_ENABLED: ${CACHE_ENABLED:-true}
       TOMATO_GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
+      WEB_CONCURRENCY: ${AI_WORKERS:-4}
     depends_on:
       redis:
         condition: service_healthy
