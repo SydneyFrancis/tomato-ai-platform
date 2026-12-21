@@ -30,7 +30,7 @@ _cache: SemanticCache | None = None
 async def _startup() -> None:
     global _redis, _router, _cache
 
-    _redis = aioredis.from_url(settings.redis_url, decode_responses=True)
+    _redis = aioredis.from_url(settings.redis_url, decode_responses=True, max_connections=200)
     log.info("connected to redis")
 
     providers = {}

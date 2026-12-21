@@ -7,7 +7,14 @@ from typing import Any
 
 import httpx
 from fastapi import Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
+
+try:
+    from fastapi.responses import ORJSONResponse as JSONResponse
+except ImportError:
+    from fastapi.responses import JSONResponse
+
+import asyncio
 
 from . import guardrails, trace
 from .cache import SemanticCache
@@ -91,9 +98,9 @@ async def _json_response(
 
             if cache:
                 key = cache_key(req["model"], req["messages"])
-                await cache.put(key, result)
+                asyncio.ensure_future(cache.put(key, result))
 
-            await trace.emit(redis_conn, {
+            trace.emit_bg(redis_conn, {
                 "request_id": request_id, "team_id": team_id,
                 "provider": name, "model": result.get("model", req["model"]),
                 "status": 200, "latency_ms": elapsed,

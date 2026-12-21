@@ -1,7 +1,17 @@
 from __future__ import annotations
 
-import json
 import logging
+
+try:
+    import orjson
+    def _dumps(obj: dict) -> str:
+        return orjson.dumps(obj).decode()
+    def _loads(raw: str) -> dict:
+        return orjson.loads(raw)
+except ImportError:
+    import json
+    _dumps = json.dumps
+    _loads = json.loads
 
 import redis.asyncio as aioredis
 
@@ -20,10 +30,10 @@ class SemanticCache:
         if raw is None:
             return None
         try:
-            return json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
+            return _loads(raw)
+        except (ValueError, TypeError):
             log.warning("corrupt cache entry for %s", key)
             return None
 
     async def put(self, key: str, response: dict) -> None:
-        await self._redis.set(key, json.dumps(response), ex=self._ttl)
+        await self._redis.set(key, _dumps(response), ex=self._ttl)

@@ -5,15 +5,16 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tomato-ai/platform/services/gateway/internal/apierr"
@@ -317,10 +318,29 @@ func bearerToken(header string) string {
 	return strings.TrimSpace(header[len(bearerPrefix):])
 }
 
+var reqSeq atomic.Uint64
+
 func newRequestID() string {
-	buf := make([]byte, requestIDBytes)
-	_, _ = rand.Read(buf)
-	return requestIDPrefix + hex.EncodeToString(buf)
+	seq := reqSeq.Add(1)
+	rnd := rand.Uint64()
+	var buf [16]byte
+	buf[0] = byte(seq >> 56)
+	buf[1] = byte(seq >> 48)
+	buf[2] = byte(seq >> 40)
+	buf[3] = byte(seq >> 32)
+	buf[4] = byte(seq >> 24)
+	buf[5] = byte(seq >> 16)
+	buf[6] = byte(seq >> 8)
+	buf[7] = byte(seq)
+	buf[8] = byte(rnd >> 56)
+	buf[9] = byte(rnd >> 48)
+	buf[10] = byte(rnd >> 40)
+	buf[11] = byte(rnd >> 32)
+	buf[12] = byte(rnd >> 24)
+	buf[13] = byte(rnd >> 16)
+	buf[14] = byte(rnd >> 8)
+	buf[15] = byte(rnd)
+	return requestIDPrefix + hex.EncodeToString(buf[:])
 }
 
 func millis(d time.Duration) float64 {

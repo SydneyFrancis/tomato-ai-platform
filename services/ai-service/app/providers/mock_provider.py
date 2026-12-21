@@ -20,6 +20,7 @@ class MockProvider(Provider):
             base_url=base_url.rstrip("/"),
             headers={"Content-Type": "application/json"},
             timeout=httpx.Timeout(connect=5, read=60, write=10, pool=5),
+            limits=httpx.Limits(max_connections=200, max_keepalive_connections=100),
         )
 
     async def chat(self, body: dict[str, Any]) -> dict[str, Any]:
