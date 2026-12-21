@@ -3,7 +3,7 @@ name: tomato-perf
 services:
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--port", "6399", "--appendonly", "yes", "--save", ""]
+    command: ["redis-server", "--port", "6399", "--appendonly", "no", "--save", ""]
     network_mode: host
     healthcheck:
       test: ["CMD", "redis-cli", "-p", "6399", "ping"]
