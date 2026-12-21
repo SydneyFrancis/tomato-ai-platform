@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from .config import (
+    DEFAULT_MODEL,
+    GEMINI_MODELS,
+    OPENAI_MODELS,
+    PROVIDER_GEMINI,
+    PROVIDER_OPENAI,
+)
+from .providers.base import Provider
+from .providers.circuit_breaker import CircuitBreaker
+
+log = logging.getLogger(__name__)
+
+
+class Router:
+    def __init__(self, providers: dict[str, Provider], default: str = PROVIDER_OPENAI):
+        self._providers = providers
+        self._breakers: dict[str, CircuitBreaker] = {
+            name: CircuitBreaker(name) for name in providers
+        }
+        self._default = default
+
+    def resolve_model(self, model: str) -> str:
+        if not model or model == "auto":
+            return DEFAULT_MODEL
+        return model
+
+    def provider_for_model(self, model: str) -> str:
+        lower = model.lower()
+        if any(lower.startswith(m) for m in OPENAI_MODELS):
+            return PROVIDER_OPENAI
+        if any(lower.startswith(m) for m in GEMINI_MODELS):
+            return PROVIDER_GEMINI
+        return self._default
+
+    def ordered_providers(
+        self, model: str, chaos_fail: str | None = None
+    ) -> list[tuple[str, Provider]]:
+        primary = self.provider_for_model(model)
+        order = [primary] + [n for n in self._providers if n != primary]
+
+        result = []
+        for name in order:
+            if chaos_fail and name == chaos_fail:
+                log.info("chaos: skipping provider %s", name)
+                continue
+            provider = self._providers.get(name)
+            if provider is None:
+                continue
+            breaker = self._breakers.get(name)
+            if breaker and not breaker.allows:
+                log.warning("circuit open for %s, skipping", name)
+                continue
+            result.append((name, provider))
+        return result
+
+    def record_success(self, name: str) -> None:
+        if name in self._breakers:
+            self._breakers[name].record_success()
+
+    def record_failure(self, name: str) -> None:
+        if name in self._breakers:
+            self._breakers[name].record_failure()
+
+    def breaker_states(self) -> list[dict[str, Any]]:
+        return [b.to_dict() for b in self._breakers.values()]

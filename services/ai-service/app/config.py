@@ -1,0 +1,28 @@
+from pydantic_settings import BaseSettings
+
+PROVIDER_OPENAI = "openai"
+PROVIDER_GEMINI = "gemini"
+OPENAI_MODELS = ("gpt-4", "gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo", "gpt-4-turbo")
+GEMINI_MODELS = ("gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-pro")
+DEFAULT_MODEL = "gpt-4o-mini"
+CACHE_TTL_SECONDS = 3600
+BREAKER_FAILURE_THRESHOLD = 5
+BREAKER_RECOVERY_SECONDS = 30
+PII_PLACEHOLDER = "[REDACTED]"
+
+
+class Settings(BaseSettings):
+    listen_port: int = 8000
+    redis_url: str = "redis://localhost:6379/0"
+    internal_token: str = ""
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
+    gemini_api_key: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    test_hooks: bool = False
+    cache_enabled: bool = True
+    guardrails_enabled: bool = True
+    default_provider: str = PROVIDER_OPENAI
+    mock_provider_url: str = ""
+
+    model_config = {"env_prefix": "TOMATO_"}

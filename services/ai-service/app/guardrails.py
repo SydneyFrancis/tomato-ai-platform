@@ -1,0 +1,49 @@
+import re
+from typing import Any
+
+from .config import PII_PLACEHOLDER
+
+_EMAIL = re.compile(r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b")
+_PHONE_IN = re.compile(r"\b(?:\+91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}\b")
+_PHONE_INTL = re.compile(r"\b\+\d{1,3}[\s\-]?\(?\d{1,4}\)?[\s\-]?\d{3,4}[\s\-]?\d{3,4}\b")
+_AADHAAR = re.compile(r"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b")
+_PAN = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
+_SSN = re.compile(r"\b\d{3}[\-\s]\d{2}[\-\s]\d{4}\b")
+_CREDIT_CARD = re.compile(r"\b(?:\d{4}[\s\-]?){3}\d{4}\b")
+
+_PATTERNS = [_EMAIL, _PHONE_IN, _PHONE_INTL, _AADHAAR, _PAN, _SSN, _CREDIT_CARD]
+
+_BLOCKED_TOPICS = [
+    re.compile(p, re.IGNORECASE)
+    for p in [
+        r"\b(how to (make|build|create) (a )?(bomb|weapon|explosive))\b",
+        r"\b(synthesize|manufacture) (drugs|narcotics|methamphetamine)\b",
+    ]
+]
+
+
+def redact_pii(text: str) -> str:
+    for pattern in _PATTERNS:
+        text = pattern.sub(PII_PLACEHOLDER, text)
+    return text
+
+
+def redact_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for m in messages:
+        content = m.get("content", "")
+        if isinstance(content, str):
+            content = redact_pii(content)
+        out.append({**m, "content": content})
+    return out
+
+
+def check_blocked(messages: list[dict[str, Any]]) -> str | None:
+    for m in messages:
+        content = m.get("content", "")
+        if not isinstance(content, str):
+            continue
+        for pattern in _BLOCKED_TOPICS:
+            if pattern.search(content):
+                return pattern.pattern
+    return None

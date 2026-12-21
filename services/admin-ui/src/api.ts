@@ -1,0 +1,117 @@
+const BASE = import.meta.env.VITE_API_URL || "";
+const TOKEN = import.meta.env.VITE_ADMIN_TOKEN || "admin";
+
+async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    ...opts,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${TOKEN}`,
+      ...opts.headers,
+    },
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || `${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+export interface Team {
+  team_id: string;
+  status: string;
+  tok_limit: number;
+  inr_limit_micro: number;
+  tok_used: number;
+  inr_used_micro: number;
+  created_at: number;
+}
+
+export interface ApiKey {
+  key_id: string;
+  api_key?: string;
+  team_id: string;
+  rpm: number;
+  status?: string;
+}
+
+export interface Price {
+  model: string;
+  in_micro_per_1k: number;
+  out_micro_per_1k: number;
+}
+
+export interface Prompt {
+  prompt_id: string;
+  name: string;
+  template: string;
+  version: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface DashboardStats {
+  total_teams: number;
+  active_teams: number;
+  total_tokens_used: number;
+  total_inr_used_micro: number;
+  trace_events: number;
+}
+
+export interface TraceEvent {
+  _id: string;
+  request_id: string;
+  team_id: string;
+  provider: string;
+  model: string;
+  status: number;
+  latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  ts: number;
+}
+
+export interface Budget {
+  team_id: string;
+  tok_limit: number;
+  tok_used: number;
+  tok_remaining: number | null;
+  inr_limit_micro: number;
+  inr_used_micro: number;
+}
+
+export const api = {
+  listTeams: () => request<Team[]>("/api/teams"),
+  getTeam: (id: string) => request<Team>(`/api/teams/${id}`),
+  createTeam: (data: { team_id: string; tok_limit: number; inr_limit_micro: number }) =>
+    request<Team>("/api/teams", { method: "POST", body: JSON.stringify(data) }),
+  updateTeam: (id: string, data: Partial<Team>) =>
+    request<Team>(`/api/teams/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+
+  listKeys: (teamId: string) => request<ApiKey[]>(`/api/teams/${teamId}/keys`),
+  issueKey: (teamId: string, rpm: number) =>
+    request<ApiKey>(`/api/teams/${teamId}/keys`, { method: "POST", body: JSON.stringify({ rpm }) }),
+  revokeKey: (teamId: string, keyId: string) =>
+    request<{ key_id: string; status: string }>(`/api/teams/${teamId}/keys/${keyId}`, { method: "DELETE" }),
+
+  getBudget: (teamId: string) => request<Budget>(`/api/teams/${teamId}/budget`),
+  resetBudget: (teamId: string) =>
+    request<{ team_id: string; tok_used: number; inr_used_micro: number }>(`/api/teams/${teamId}/budget/reset`, { method: "POST" }),
+
+  listPricing: () => request<Price[]>("/api/pricing"),
+  setPricing: (model: string, data: { in_micro_per_1k: number; out_micro_per_1k: number }) =>
+    request<Price>(`/api/pricing/${model}`, { method: "PUT", body: JSON.stringify(data) }),
+
+  listPrompts: () => request<Prompt[]>("/api/prompts"),
+  createPrompt: (data: { prompt_id: string; name: string; template: string }) =>
+    request<Prompt>("/api/prompts", { method: "POST", body: JSON.stringify(data) }),
+  updatePrompt: (id: string, template: string) =>
+    request<Prompt>(`/api/prompts/${id}`, { method: "PUT", body: JSON.stringify({ template }) }),
+
+  dashboardStats: () => request<DashboardStats>("/api/dashboard/stats"),
+  traces: (count = 50, teamId?: string) => {
+    const params = new URLSearchParams({ count: String(count) });
+    if (teamId) params.set("team_id", teamId);
+    return request<TraceEvent[]>(`/api/dashboard/traces?${params}`);
+  },
+};

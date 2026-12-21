@@ -1,11 +1,11 @@
-# Local stack. Services are added here as they are built.
-# Until ai-service exists, the gateway forwards to the mock provider.
 name: tomato
 
 services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-16379}:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -23,12 +23,45 @@ services:
       MOCK_TOKEN_MS: ${MOCK_TOKEN_MS:-10}
     restart: unless-stopped
 
+  ai-service:
+    build: ./services/ai-service
+    environment:
+      TOMATO_REDIS_URL: redis://redis:6379/0
+      TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      TOMATO_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      TOMATO_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TOMATO_MOCK_PROVIDER_URL: http://mock-provider:9000
+      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-mock}
+      TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
+      TOMATO_CACHE_ENABLED: ${CACHE_ENABLED:-true}
+      TOMATO_GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
+    depends_on:
+      redis:
+        condition: service_healthy
+      mock-provider:
+        condition: service_started
+    restart: unless-stopped
+
+  platform:
+    build: ./services/platform
+    environment:
+      TOMATO_REDIS_URL: redis://redis:6379/0
+      TOMATO_ADMIN_TOKEN: ${ADMIN_TOKEN:-admin}
+      TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
+    ports:
+      - "${PLATFORM_PORT:-8001}:8001"
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   gateway:
     build: ./services/gateway
     environment:
       LISTEN_ADDR: ":8080"
       REDIS_URL: redis://redis:6379/0
-      AI_SERVICE_URL: ${AI_SERVICE_URL:-http://mock-provider:9000}
+      AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8000}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
@@ -37,8 +70,16 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-      mock-provider:
+      ai-service:
         condition: service_started
+    restart: unless-stopped
+
+  admin-ui:
+    build: ./services/admin-ui
+    ports:
+      - "${ADMIN_UI_PORT:-3000}:3000"
+    depends_on:
+      - platform
     restart: unless-stopped
 
 volumes:
