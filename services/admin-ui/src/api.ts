@@ -46,8 +46,59 @@ export interface Prompt {
   name: string;
   template: string;
   version: number;
+  active_version: number;
+  latest_version: number;
   created_at: number;
   updated_at: number;
+}
+
+export interface PromptVersion {
+  version: number;
+  template: string;
+  created_at: number;
+}
+
+export interface Dataset {
+  dataset_id: string;
+  name: string;
+  prompt_id: string;
+  case_count: number;
+  cases?: { variables: Record<string, string>; expected: string }[];
+  created_at: number;
+}
+
+export interface EvalRun {
+  run_id: string;
+  prompt_id: string;
+  dataset_id: string;
+  versions: number[];
+  models: string[];
+  status: string;
+  created_at: number;
+  results?: EvalResult[];
+}
+
+export interface EvalResult {
+  case_index: number;
+  version: number;
+  model: string;
+  output?: string;
+  expected?: string;
+  accuracy?: number;
+  latency_ms: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  error?: string;
+}
+
+export interface EvalSummaryRow {
+  version: number;
+  model: string;
+  cases: number;
+  avg_accuracy: number;
+  avg_latency_ms: number;
+  total_tokens: number;
 }
 
 export interface DashboardStats {
@@ -103,10 +154,29 @@ export const api = {
     request<Price>(`/api/pricing/${model}`, { method: "PUT", body: JSON.stringify(data) }),
 
   listPrompts: () => request<Prompt[]>("/api/prompts"),
+  getPrompt: (id: string) => request<Prompt>(`/api/prompts/${id}`),
   createPrompt: (data: { prompt_id: string; name: string; template: string }) =>
     request<Prompt>("/api/prompts", { method: "POST", body: JSON.stringify(data) }),
   updatePrompt: (id: string, template: string) =>
     request<Prompt>(`/api/prompts/${id}`, { method: "PUT", body: JSON.stringify({ template }) }),
+  listPromptVersions: (id: string) => request<PromptVersion[]>(`/api/prompts/${id}/versions`),
+  promotePrompt: (id: string, version: number) =>
+    request<Prompt>(`/api/prompts/${id}/promote`, { method: "POST", body: JSON.stringify({ version }) }),
+  renderPrompt: (id: string, variables: Record<string, string>, version?: number) =>
+    request<{ prompt_id: string; rendered: string }>(`/api/prompts/${id}/render`, {
+      method: "POST", body: JSON.stringify({ variables, version }),
+    }),
+
+  listDatasets: () => request<Dataset[]>("/api/datasets"),
+  getDataset: (id: string) => request<Dataset>(`/api/datasets/${id}`),
+  createDataset: (data: { dataset_id: string; name: string; prompt_id: string; cases: any[] }) =>
+    request<Dataset>("/api/datasets", { method: "POST", body: JSON.stringify(data) }),
+
+  listEvalRuns: () => request<EvalRun[]>("/api/eval-runs"),
+  getEvalRun: (id: string) => request<EvalRun>(`/api/eval-runs/${id}`),
+  startEvalRun: (data: { prompt_id: string; dataset_id: string; versions: number[]; models: string[]; api_key: string; gateway_url?: string }) =>
+    request<EvalRun>("/api/eval-runs", { method: "POST", body: JSON.stringify(data) }),
+  evalRunSummary: (id: string) => request<{ run_id: string; status: string; summary: EvalSummaryRow[] }>(`/api/eval-runs/${id}/summary`),
 
   dashboardStats: () => request<DashboardStats>("/api/dashboard/stats"),
   traces: (count = 50, teamId?: string) => {

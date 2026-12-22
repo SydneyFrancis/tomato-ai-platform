@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, Prompt } from "../api";
+import { api, Prompt, PromptVersion } from "../api";
 
 export default function Prompts() {
   const [prompts, setPrompts] = useState<Prompt[]>([]);
@@ -7,6 +7,8 @@ export default function Prompts() {
   const [form, setForm] = useState({ prompt_id: "", name: "", template: "" });
   const [editing, setEditing] = useState<string | null>(null);
   const [editTpl, setEditTpl] = useState("");
+  const [versions, setVersions] = useState<Record<string, PromptVersion[]>>({});
+  const [showVersions, setShowVersions] = useState<string | null>(null);
   const [err, setErr] = useState("");
 
   const load = () => api.listPrompts().then(setPrompts).catch((e) => setErr(e.message));
@@ -26,6 +28,24 @@ export default function Prompts() {
       await api.updatePrompt(id, editTpl);
       setEditing(null);
       load();
+    } catch (e: any) { setErr(e.message); }
+  };
+
+  const loadVersions = async (id: string) => {
+    if (showVersions === id) { setShowVersions(null); return; }
+    try {
+      const vs = await api.listPromptVersions(id);
+      setVersions((prev) => ({ ...prev, [id]: vs }));
+      setShowVersions(id);
+    } catch (e: any) { setErr(e.message); }
+  };
+
+  const promote = async (id: string, version: number) => {
+    try {
+      await api.promotePrompt(id, version);
+      load();
+      const vs = await api.listPromptVersions(id);
+      setVersions((prev) => ({ ...prev, [id]: vs }));
     } catch (e: any) { setErr(e.message); }
   };
 
@@ -56,22 +76,48 @@ export default function Prompts() {
               <div>
                 <span className="font-medium">{p.name}</span>
                 <span className="text-xs text-gray-400 ml-2 font-mono">{p.prompt_id}</span>
-                <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded ml-2">v{p.version}</span>
+                <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded ml-2">active: v{p.active_version}</span>
+                <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded ml-1">latest: v{p.latest_version}</span>
               </div>
-              <button
-                onClick={() => { setEditing(editing === p.prompt_id ? null : p.prompt_id); setEditTpl(p.template); }}
-                className="text-sm text-tomato-600 hover:underline"
-              >
-                {editing === p.prompt_id ? "Cancel" : "Edit"}
-              </button>
+              <div className="flex gap-2">
+                <button onClick={() => loadVersions(p.prompt_id)} className="text-sm text-gray-500 hover:underline">
+                  {showVersions === p.prompt_id ? "Hide versions" : "Versions"}
+                </button>
+                <button
+                  onClick={() => { setEditing(editing === p.prompt_id ? null : p.prompt_id); setEditTpl(p.template); }}
+                  className="text-sm text-tomato-600 hover:underline"
+                >
+                  {editing === p.prompt_id ? "Cancel" : "New version"}
+                </button>
+              </div>
             </div>
-            {editing === p.prompt_id ? (
-              <div className="space-y-2">
+
+            {editing === p.prompt_id && (
+              <div className="space-y-2 mb-3">
                 <textarea value={editTpl} onChange={(e) => setEditTpl(e.target.value)} className="border rounded px-3 py-2 text-sm w-full h-24 font-mono" />
-                <button onClick={() => update(p.prompt_id)} className="px-3 py-1 bg-gray-900 text-white rounded text-sm">Save v{p.version + 1}</button>
+                <button onClick={() => update(p.prompt_id)} className="px-3 py-1 bg-gray-900 text-white rounded text-sm">Save as v{p.latest_version + 1}</button>
               </div>
-            ) : (
-              <pre className="text-xs bg-gray-50 p-3 rounded font-mono text-gray-600 whitespace-pre-wrap">{p.template}</pre>
+            )}
+
+            <pre className="text-xs bg-gray-50 p-3 rounded font-mono text-gray-600 whitespace-pre-wrap">{p.template}</pre>
+
+            {showVersions === p.prompt_id && versions[p.prompt_id] && (
+              <div className="mt-3 border-t pt-3 space-y-2">
+                <p className="text-xs font-medium text-gray-500">Version history</p>
+                {versions[p.prompt_id].map((v) => (
+                  <div key={v.version} className="text-xs bg-gray-50 p-2 rounded flex items-start gap-3">
+                    <div className="flex-1">
+                      <span className={`font-medium ${v.version === p.active_version ? "text-green-700" : "text-gray-700"}`}>
+                        v{v.version} {v.version === p.active_version && "(active)"}
+                      </span>
+                      <pre className="font-mono text-gray-500 mt-1 whitespace-pre-wrap">{v.template}</pre>
+                    </div>
+                    {v.version !== p.active_version && (
+                      <button onClick={() => promote(p.prompt_id, v.version)} className="px-2 py-1 bg-green-600 text-white rounded text-xs shrink-0">Promote</button>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         ))}

@@ -5,6 +5,7 @@ const links = [
   { to: "/teams", label: "Teams" },
   { to: "/pricing", label: "Pricing" },
   { to: "/prompts", label: "Prompts" },
+  { to: "/evals", label: "Evals" },
 ];
 
 export default function Layout() {

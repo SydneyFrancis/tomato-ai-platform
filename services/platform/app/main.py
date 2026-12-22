@@ -32,6 +32,8 @@ from .routes.prompts import router as prompts_router
 from .routes.dashboard import router as dashboard_router
 from .routes.eval import router as eval_router
 from .routes.refunds import router as refunds_router
+from .routes.datasets import router as datasets_router
+from .routes.eval_runs import router as eval_runs_router
 
 app.include_router(teams_router)
 app.include_router(keys_router)
@@ -41,6 +43,8 @@ app.include_router(prompts_router)
 app.include_router(dashboard_router)
 app.include_router(eval_router)
 app.include_router(refunds_router)
+app.include_router(datasets_router)
+app.include_router(eval_runs_router)
 
 
 @app.get("/health")
