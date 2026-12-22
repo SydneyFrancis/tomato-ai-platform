@@ -15,6 +15,38 @@ services:
       retries: 10
     restart: unless-stopped
 
+  postgres:
+    image: pgvector/pgvector:pg17
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=50", "-c", "work_mem=8MB"]
+    environment:
+      POSTGRES_USER: tomato_owner
+      POSTGRES_DB: tomato
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdev}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-15432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "tomato_owner", "-d", "tomato"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    image: pgvector/pgvector:pg17
+    command: ["sh", "/db/migrate.sh"]
+    environment:
+      DATABASE_ADMIN_URL: postgresql://tomato_owner@postgres/tomato
+      PGPASSWORD: ${POSTGRES_PASSWORD:-localdev}
+      PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:-localdev}
+      AI_DB_PASSWORD: ${AI_DB_PASSWORD:-localdev}
+    volumes:
+      - ./db:/db:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   mock-provider:
     build: ./services/mock-provider
     ports:
@@ -51,6 +83,7 @@ services:
     build: ./services/platform
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
+      TOMATO_DATABASE_URL: postgresql://tomato_platform:${PLATFORM_DB_PASSWORD:-localdev}@postgres:5432/tomato
       TOMATO_JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
       TOMATO_PORTAL_ORIGIN: http://localhost:${ADMIN_UI_PORT:-3000}
       TOMATO_COOKIE_SECURE: "false"  # plain HTTP on localhost only
@@ -61,6 +94,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   gateway:
@@ -92,3 +127,4 @@ services:
 
 volumes:
   redis-data:
+  postgres-data:

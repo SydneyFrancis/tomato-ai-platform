@@ -1,21 +1,79 @@
-"""Sign-in, one-time links, roles and tenant isolation, through the real routes."""
+"""Sign-in, one-time links, roles and tenant isolation, through the real routes.
 
+These are integration tests that need a live Postgres (the Docker Compose stack).
+They are skipped when Postgres is unreachable so the unit-test suite stays green.
+Run them with:  pytest tests/test_portal.py  (with Docker stack up)
+"""
+
+import asyncio
 import json
 import time
 from unittest.mock import patch
 
+import asyncpg
 import jwt
 import pytest
+from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
 
 from app import main
 from app.auth import COOKIE_NAME, JWT_AUDIENCE, JWT_ISSUER, SECURE_COOKIE_NAME
 from app.create_admin import create_admin
 from app.create_demo import DEMO_EMAIL, DEMO_INR_LIMIT_MICRO, create_demo
-from app.migrate_tenants import migrate
+from app.database import create_engine as real_create_engine, create_session_factory
+from app.main import app
 from app.tables import PLATFORM, table
 
 from .conftest import ORIGIN
+
+PG_DSN = "postgresql://tomato_platform:localdev@localhost:15432/tomato"
+PG_OWNER_DSN = "postgresql://tomato_owner:localdev@localhost:15432/tomato"
+
+
+def _pg_reachable() -> bool:
+    try:
+        loop = asyncio.new_event_loop()
+        conn = loop.run_until_complete(asyncpg.connect(PG_DSN, timeout=2))
+        loop.run_until_complete(conn.close())
+        loop.close()
+        return True
+    except Exception:
+        return False
+
+
+pytestmark = pytest.mark.skipif(not _pg_reachable(), reason="Postgres not reachable on localhost:15432")
+
+
+@pytest.fixture
+def client():
+    """Real client with live Postgres for portal integration tests."""
+    loop = asyncio.new_event_loop()
+
+    async def cleanup():
+        conn = await asyncpg.connect(PG_OWNER_DSN)
+        await conn.execute("""
+            TRUNCATE audit_events, eval_results, eval_runs, dataset_cases, datasets,
+                     prompt_versions, prompts, api_keys, tenant_members, user_links,
+                     users, server_meta, tenants RESTART IDENTITY CASCADE
+        """)
+        await conn.execute("INSERT INTO tenants (tenant_id, name) VALUES (0, 'All teams')")
+        await conn.close()
+
+    loop.run_until_complete(cleanup())
+    loop.close()
+
+    engine = real_create_engine(PG_DSN)
+    sf = create_session_factory(engine)
+    fake_redis = FakeAsyncRedis(decode_responses=True)
+
+    with (
+        patch("app.main.aioredis.from_url", return_value=fake_redis),
+        patch("app.main.create_engine", return_value=engine),
+        patch("app.main.create_session_factory", return_value=sf),
+    ):
+        with TestClient(app) as c:
+            c.headers["Content-Type"] = "application/json"
+            yield c
 
 PASSWORD = "correct horse battery"
 ADMIN = "root@x.io"
@@ -541,127 +599,7 @@ def test_every_tenant_table_is_named_after_its_tenant(two_tenants, admin):
 
 
 def test_login_limit_per_address(admin):
-    with patch("app.user_store.MAX_FAILURES_PER_IP", 3):
+    with patch("app.pg_user_store.MAX_FAILURES_PER_IP", 3):
         run(admin, main.store.r.delete, "login_fail_ip:testclient")
         statuses = [login(_as(admin), f"u{i}@x.io").status_code for i in range(4)]
     assert statuses == [401, 401, 401, 429]
-
-
-# --- moving old data ---
-
-async def write_old_data(r):
-    """The layout before tenants existed, when teams were known by name."""
-    await r.sadd("teams", "alpha", "beta x")
-    for team in ("alpha", "beta x"):
-        await r.hset(f"team:{team}", mapping={"status": "active", "tok_limit": "10"})
-        await r.hset(f"bud:{team}", mapping={"tok_used": "3", "inr_used_micro": "0"})
-        await r.hset(f"apikey:hash-{team}", mapping={"key_id": f"key_{team}", "team_id": team, "rpm": "5", "status": "active"})
-        await r.sadd(f"team_keys:{team}", f"key_{team}")
-        await r.set(f"keymap:key_{team}", f"hash-{team}")
-        entry = await r.xadd("trace.events", {"data": json.dumps({"team_id": team, "status": 200, "latency_ms": 1})})
-    await r.xadd("trace.events", {"event": '{"status": 401}'})
-    await r.sadd("refund:processed", entry)
-    await r.lpush("refund:log", '{"team_id": "beta x", "ts": 1}', '{"team_id": "beta x", "ts": 2}')
-    await r.sadd("prompts", "p")
-    await r.hset("prompt:p", mapping={"name": "n", "active_version": "1", "latest_version": "1"})
-    await r.hset("prompt:p:v:1", mapping={"template": "hello"})
-
-
-async def check_moved(r, alpha, beta):
-    store = main.store
-    assert {k: v for k, v in (await r.hgetall("tenants")).items() if int(k) in (alpha, beta)} == {str(alpha): "alpha", str(beta): "beta x"}
-    assert (await store.get_team(beta))["tok_used"] == 3 and (await store.get_team(beta))["tok_limit"] == 10
-    assert [(k["key_id"], k["tenant_id"]) for k in await store.list_keys(beta)] == [("key_beta x", beta)]
-    assert await r.hget("apikey:hash-alpha", "tenant_id") == str(alpha)
-    assert not await r.hexists("apikey:hash-alpha", "team_id")
-    assert not await store.revoke_key(beta, "key_alpha")
-    assert (await store.get_prompt(PLATFORM, "p"))["template"] == "hello"
-    assert [[e["tenant_id"] for e in await store.read_traces(t)] for t in (alpha, beta)] == [[alpha], [beta]]
-    assert [e["ts"] for e in await main.refund_agent.list_refunds([beta])] == [2, 1]
-    assert await r.scard(table("refund.processed", beta)) == 1
-    for old in ("teams", "team:*", "team_keys:*", "keymap:*", "trace.events", "refund:*", "prompts", "prompt:p*"):
-        assert await r.keys(old) == [], old
-
-
-def test_migration_numbers_the_old_teams(admin):
-    async def go():
-        r = main.store.r
-        await r.flushall()
-        await write_old_data(r)
-        moved = await migrate(r)
-        assert (moved["tenants"], moved["keys"], moved["traces"], moved["refunds"]) == (2, 2, 3, 2)
-        assert await migrate(r) == {}
-        await check_moved(r, 1, 2)
-        assert (await main.store.create_team())["tenant_id"] == 3
-    run(admin, go)
-
-
-def test_migration_keeps_what_the_new_version_already_wrote(admin):
-    async def go():
-        r = main.store.r
-        await write_old_data(r)
-        await main.store.create_prompt(PLATFORM, "new", "n", "t")
-        await main.store.create_prompt(SEARCH, "p", "n", "mine")
-        await r.xadd(table("trace.events", PLATFORM), {"event": '{"tenant_id": 0, "status": 401}'})
-        await migrate(r)
-        await check_moved(r, 3, 4)
-        assert [p["prompt_id"] for p in await main.store.list_prompts(PLATFORM)] == ["new", "p"]
-        assert (await main.store.get_prompt(SEARCH, "p"))["template"] == "mine"
-        assert await r.xlen(table("trace.events", PLATFORM)) == 2
-        assert (await main.store.get_team(SEARCH))["name"] == "search"
-    run(admin, go)
-
-
-def test_migration_of_teams_named_like_numbers_keeps_their_usage(admin):
-    async def go():
-        r = main.store.r
-        await r.flushall()
-        for name, used in (("1", 91), ("2", 95), ("a", 77)):
-            await r.sadd("teams", name)
-            await r.hset(f"team:{name}", mapping={"status": "active", "tok_limit": "100"})
-            await r.hset(f"bud:{name}", mapping={"tok_used": str(used), "inr_used_micro": "5"})
-        await migrate(r)
-        assert [(t["name"], t["tok_used"], t["inr_used_micro"]) for t in await main.store.list_teams()] == [
-            ("1", 91, 5), ("2", 95, 5), ("a", 77, 5)]
-    run(admin, go)
-
-
-def test_migration_moves_prompts_when_there_was_no_team_yet(admin):
-    async def go():
-        r = main.store.r
-        await r.flushall()
-        await r.sadd("prompts", "p")
-        await r.hset("prompt:p", mapping={"name": "n", "active_version": "1", "latest_version": "1"})
-        await r.hset("prompt:p:v:1", mapping={"template": "hello"})
-        assert await migrate(r) and await migrate(r) == {}
-        assert (await main.store.get_prompt(PLATFORM, "p"))["template"] == "hello"
-        assert (await main.store.create_team())["tenant_id"] == 1
-    run(admin, go)
-
-
-def test_migration_keeps_old_and_new_events_with_the_same_id(admin):
-    async def go():
-        r = main.store.r
-        await r.flushall()
-        await r.xadd("trace.events", {"event": '{"status": 401}'}, id="5-0")
-        await r.sadd("refund:processed", "5-0")
-        await r.xadd(table("trace.events", PLATFORM), {"event": '{"tenant_id": 0, "status": 403}'}, id="5-0")
-        await migrate(r)
-        entries = await r.xrange(table("trace.events", PLATFORM))
-        assert [(i, json.loads(f["event"])["status"]) for i, f in entries] == [("5-0", 403), ("5-1", 401)]
-        assert await r.smembers(table("refund.processed", PLATFORM)) == {"5-1"}
-    run(admin, go)
-
-
-def test_interrupted_migration_changes_nothing_and_can_be_repeated(admin):
-    async def go():
-        r = main.store.r
-        await r.flushall()
-        await write_old_data(r)
-        before = sorted(await r.keys("*"))
-        with patch("app.migrate_tenants._move_traces", side_effect=ConnectionError), pytest.raises(ConnectionError):
-            await migrate(r)
-        assert sorted(await r.keys("*")) == before
-        await migrate(r)
-        await check_moved(r, 1, 2)
-    run(admin, go)

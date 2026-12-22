@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
@@ -5,7 +6,9 @@ from fastapi import FastAPI
 
 from .auth import block_cross_site_changes
 from .config import Settings
-from .redis_store import Store
+from .database import create_engine, create_session_factory
+from .pg_store import Store
+from .pg_user_store import UserStore
 from .refund_agent import RefundAgent
 from .routes.auth import router as auth_router
 from .routes.budgets import router as budgets_router
@@ -20,7 +23,8 @@ from .routes.prompts import router as prompts_router
 from .routes.refunds import router as refunds_router
 from .routes.teams import router as teams_router
 from .routes.users import router as users_router
-from .user_store import UserStore
+
+log = logging.getLogger(__name__)
 
 settings = Settings()
 store: Store = None  # type: ignore[assignment]
@@ -32,10 +36,16 @@ refund_agent: RefundAgent = None  # type: ignore[assignment]
 async def lifespan(app: FastAPI):
     global store, users, refund_agent
     rdb = aioredis.from_url(settings.redis_url, decode_responses=True)
-    store = Store(rdb)
-    users = UserStore(rdb)
+    engine = create_engine(settings.database_url)
+    session_factory = create_session_factory(engine)
+    store = Store(session_factory, rdb)
+    users = UserStore(session_factory, rdb)
     refund_agent = RefundAgent(rdb)
+    log.info("syncing Postgres -> Redis cache")
+    await store.sync_all_to_redis()
+    log.info("platform ready (sqlalchemy + asyncpg + redis)")
     yield
+    await engine.dispose()
     await rdb.aclose()
 
 

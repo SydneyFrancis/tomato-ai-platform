@@ -15,9 +15,10 @@ import sys
 import redis.asyncio as aioredis
 
 from .config import Settings
+from .database import create_engine, create_session_factory
+from .pg_user_store import UserStore
 from .roles import ACTIVE
 from .routes.users import EMAIL_PATTERN, link_url
-from .user_store import UserStore
 
 ROOT_FLAG = "--root"
 
@@ -39,11 +40,15 @@ async def create_admin(users: UserStore, email: str, root: bool = False) -> str 
 
 
 async def main(email: str, root: bool) -> None:
-    redis = aioredis.from_url(Settings().redis_url, decode_responses=True)
+    settings = Settings()
+    rdb = aioredis.from_url(settings.redis_url, decode_responses=True)
+    engine = create_engine(settings.database_url)
+    session_factory = create_session_factory(engine)
     try:
-        token = await create_admin(UserStore(redis), email, root)
+        token = await create_admin(UserStore(session_factory, rdb), email, root)
     finally:
-        await redis.aclose()
+        await engine.dispose()
+        await rdb.aclose()
     if not token:
         sys.exit("There is already a root account, and it cannot be transferred.")
     print(f"Open this link within 72 hours to set the password:\n{link_url(token)}")

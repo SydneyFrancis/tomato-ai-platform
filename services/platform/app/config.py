@@ -11,6 +11,7 @@ JWT_SECRET_MIN_LENGTH = 32
 class Settings(BaseSettings):
     listen_port: int = 8001
     redis_url: str = "redis://localhost:6379/0"
+    database_url: str = "postgresql://tomato_platform:localdev@localhost:15432/tomato"
     internal_token: str = ""
     test_hooks: bool = False
     # Signs portal sessions. No default on purpose: platform must not start without it.

@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from .redis_store import Store
+from .pg_store import Store
 
 log = logging.getLogger(__name__)
 

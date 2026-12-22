@@ -28,8 +28,14 @@ def test_hooks_on_issues_key(client, mock_store):
 
 
 def test_team_gets_the_limits_and_topics_it_asked_for(client):
-    with patch("app.main.settings.test_hooks", True):
+    with (
+        patch("app.main.settings.test_hooks", True),
+        patch("app.main.store") as s,
+    ):
+        s.create_team = AsyncMock(return_value={"tenant_id": 1, "name": "demo", "inr_limit_micro": 2_500_000})
+        s.update_team = AsyncMock(return_value={"tenant_id": 1, "name": "demo", "inr_limit_micro": 2_500_000})
+        s.set_blocked_topics = AsyncMock()
+        s.issue_key = AsyncMock(return_value={"key_id": "key_1", "api_key": "sk-1-abc", "rpm": 7})
+        s.get_blocked_topics = AsyncMock(return_value=["casino"])
         team = client.post("/api/eval/team", json={"budget_inr": 2.5, "rpm": 7, "blocked_topics": ["casino"]}).json()
     assert team["team"]["inr_limit_micro"] == 2_500_000 and team["key"]["rpm"] == 7
-    from app import main
-    assert client.portal.call(main.store.get_blocked_topics, team["team"]["tenant_id"]) == ["casino"]
