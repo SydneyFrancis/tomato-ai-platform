@@ -52,8 +52,8 @@ async def _startup() -> None:
     _router = Router(providers, default)
 
     if settings.cache_enabled:
-        _cache = SemanticCache(_redis)
-        log.info("semantic cache enabled")
+        _cache = SemanticCache(_redis, threshold=settings.cache_similarity_threshold)
+        log.info("semantic cache enabled (threshold=%.2f)", settings.cache_similarity_threshold)
 
 
 @app.on_event("shutdown")
@@ -89,6 +89,19 @@ async def chat_completions(request: Request):
 @app.get("/health")
 async def health():
     return {"status": "ok", "service": "ai-service"}
+
+
+@app.get("/cache/metrics")
+async def cache_metrics(request: Request):
+    denied = await _check_internal_token(request)
+    if denied:
+        return denied
+    if _cache is None:
+        return {"enabled": False}
+    metrics = await _cache.get_metrics()
+    metrics["enabled"] = True
+    metrics["threshold"] = settings.cache_similarity_threshold
+    return metrics
 
 
 if settings.test_hooks:

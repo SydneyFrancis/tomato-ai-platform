@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     test_hooks: bool = False
     cache_enabled: bool = True
+    cache_similarity_threshold: float = 0.85
     guardrails_enabled: bool = True
     default_provider: str = PROVIDER_OPENAI
     mock_provider_url: str = ""

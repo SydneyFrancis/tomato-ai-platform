@@ -25,7 +25,7 @@ import asyncio
 from . import guardrails, trace
 from .cache import SemanticCache
 from .routing import Router
-from .schemas import build_provider_body, cache_key, parse_chat_request
+from .schemas import build_provider_body, parse_chat_request
 
 log = logging.getLogger(__name__)
 
@@ -59,8 +59,7 @@ async def handle_completions(
         req["messages"] = guardrails.redact_messages(req["messages"])
 
     if cache and not req["stream"]:
-        key = cache_key(req["model"], req["messages"])
-        cached = await cache.get(key)
+        cached = await cache.get(req["model"], req["messages"], team_id)
         if cached:
             log.info("cache hit for %s", request_id)
             return JSONResponse(cached, headers={HEADER_CACHE: "hit", HEADER_PROVIDER: "cache"})
@@ -104,8 +103,7 @@ async def _json_response(
                 _redact_response(result)
 
             if cache:
-                key = cache_key(req["model"], req["messages"])
-                asyncio.ensure_future(cache.put(key, result))
+                asyncio.ensure_future(cache.put(req["model"], req["messages"], result, team_id))
 
             trace.emit_bg(redis_conn, {
                 "request_id": request_id, "team_id": team_id,
