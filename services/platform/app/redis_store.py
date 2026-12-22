@@ -417,3 +417,119 @@ class Store:
             "total_inr_used_micro": total_inr,
             "trace_events": trace_len,
         }
+
+    async def dashboard_analytics(self, window_seconds: int = 3600) -> dict:
+        now = time.time()
+        cutoff = now - window_seconds
+        cutoff_ms = str(int(cutoff * 1000))
+        raw = await self.r.xrange(TRACE_STREAM, min=cutoff_ms)
+
+        latencies: list[float] = []
+        total = 0
+        errors = 0
+        per_team: dict[str, dict] = {}
+        per_provider: dict[str, dict] = {}
+        per_model: dict[str, int] = {}
+        time_buckets: dict[int, dict] = {}
+
+        for entry_id, fields in raw:
+            data = fields.get("data") or fields.get("event")
+            if not data:
+                continue
+            try:
+                ev = json.loads(data)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if "latency_ms" not in ev:
+                continue
+
+            total += 1
+            status = int(ev.get("status", 0))
+            lat = float(ev.get("latency_ms", 0))
+            team = ev.get("team_id", "unknown")
+            provider = ev.get("provider", "unknown")
+            model = ev.get("model", "unknown")
+            try:
+                ts = float(ev.get("ts", 0))
+            except (ValueError, TypeError):
+                ts = int(entry_id.split("-")[0]) / 1000.0
+            prompt_tok = int(ev.get("prompt_tokens", 0))
+            comp_tok = int(ev.get("completion_tokens", 0))
+
+            latencies.append(lat)
+            if status >= 400:
+                errors += 1
+
+            t = per_team.setdefault(team, {"requests": 0, "errors": 0, "tokens": 0, "latencies": []})
+            t["requests"] += 1
+            t["tokens"] += prompt_tok + comp_tok
+            t["latencies"].append(lat)
+            if status >= 400:
+                t["errors"] += 1
+
+            p = per_provider.setdefault(provider, {"requests": 0, "errors": 0, "latencies": []})
+            p["requests"] += 1
+            p["latencies"].append(lat)
+            if status >= 400:
+                p["errors"] += 1
+
+            per_model[model] = per_model.get(model, 0) + 1
+
+            bucket = int(ts // 60) * 60
+            b = time_buckets.setdefault(bucket, {"requests": 0, "errors": 0, "latencies": []})
+            b["requests"] += 1
+            b["latencies"].append(lat)
+            if status >= 400:
+                b["errors"] += 1
+
+        def percentile(arr: list[float], p: float) -> float:
+            if not arr:
+                return 0.0
+            s = sorted(arr)
+            idx = int(len(s) * p / 100)
+            return s[min(idx, len(s) - 1)]
+
+        def summarize_latencies(arr: list[float]) -> dict:
+            return {"p50": round(percentile(arr, 50), 1), "p95": round(percentile(arr, 95), 1), "p99": round(percentile(arr, 99), 1)}
+
+        team_summary = {}
+        for tid, t in per_team.items():
+            team_summary[tid] = {
+                "requests": t["requests"],
+                "errors": t["errors"],
+                "error_rate": round(t["errors"] / t["requests"] * 100, 1) if t["requests"] else 0,
+                "tokens": t["tokens"],
+                "latency": summarize_latencies(t["latencies"]),
+            }
+
+        provider_summary = {}
+        for pid, p in per_provider.items():
+            provider_summary[pid] = {
+                "requests": p["requests"],
+                "errors": p["errors"],
+                "error_rate": round(p["errors"] / p["requests"] * 100, 1) if p["requests"] else 0,
+                "latency": summarize_latencies(p["latencies"]),
+            }
+
+        timeline = []
+        for bucket_ts in sorted(time_buckets.keys()):
+            b = time_buckets[bucket_ts]
+            timeline.append({
+                "ts": bucket_ts,
+                "requests": b["requests"],
+                "errors": b["errors"],
+                "p50": round(percentile(b["latencies"], 50), 1),
+                "p95": round(percentile(b["latencies"], 95), 1),
+            })
+
+        return {
+            "window_seconds": window_seconds,
+            "total_requests": total,
+            "total_errors": errors,
+            "error_rate": round(errors / total * 100, 1) if total else 0,
+            "latency": summarize_latencies(latencies),
+            "by_team": team_summary,
+            "by_provider": provider_summary,
+            "by_model": per_model,
+            "timeline": timeline,
+        }

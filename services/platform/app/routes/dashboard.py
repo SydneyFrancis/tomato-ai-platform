@@ -19,3 +19,12 @@ async def traces(
 ):
     from ..main import store
     return await store.read_traces(count=count, team_id=team_id)
+
+
+@router.get("/analytics")
+async def analytics(
+    window: int = Query(3600, ge=60, le=86400),
+    _=Depends(require_admin),
+):
+    from ..main import store
+    return await store.dashboard_analytics(window_seconds=window)

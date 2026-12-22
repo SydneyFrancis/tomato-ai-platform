@@ -110,6 +110,47 @@ export interface DashboardStats {
   trace_events: number;
 }
 
+export interface LatencyStats {
+  p50: number;
+  p95: number;
+  p99: number;
+}
+
+export interface TeamAnalytics {
+  requests: number;
+  errors: number;
+  error_rate: number;
+  tokens: number;
+  latency: LatencyStats;
+}
+
+export interface ProviderAnalytics {
+  requests: number;
+  errors: number;
+  error_rate: number;
+  latency: LatencyStats;
+}
+
+export interface TimelineBucket {
+  ts: number;
+  requests: number;
+  errors: number;
+  p50: number;
+  p95: number;
+}
+
+export interface DashboardAnalytics {
+  window_seconds: number;
+  total_requests: number;
+  total_errors: number;
+  error_rate: number;
+  latency: LatencyStats;
+  by_team: Record<string, TeamAnalytics>;
+  by_provider: Record<string, ProviderAnalytics>;
+  by_model: Record<string, number>;
+  timeline: TimelineBucket[];
+}
+
 export interface TraceEvent {
   _id: string;
   request_id: string;
@@ -185,4 +226,6 @@ export const api = {
     if (teamId) params.set("team_id", teamId);
     return request<TraceEvent[]>(`/api/dashboard/traces?${params}`);
   },
+  analytics: (window = 3600) =>
+    request<DashboardAnalytics>(`/api/dashboard/analytics?window=${window}`),
 };
