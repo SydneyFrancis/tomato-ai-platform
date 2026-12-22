@@ -7,8 +7,14 @@ from .config import (
     DEFAULT_MODEL,
     GEMINI_MODELS,
     OPENAI_MODELS,
+    POLICY_CHEAPEST,
+    POLICY_FASTEST,
+    POLICY_QUALITY,
     PROVIDER_GEMINI,
     PROVIDER_OPENAI,
+    PROVIDER_RANK_CHEAPEST,
+    PROVIDER_RANK_FASTEST,
+    PROVIDER_RANK_QUALITY,
 )
 from .providers.base import Provider
 from .providers.circuit_breaker import CircuitBreaker
@@ -37,11 +43,24 @@ class Router:
             return PROVIDER_GEMINI
         return self._default
 
-    def ordered_providers(
-        self, model: str, chaos_fail: str | None = None
-    ) -> list[tuple[str, Provider]]:
+    def _policy_order(self, model: str, policy: str) -> list[str]:
+        if policy == POLICY_CHEAPEST:
+            return list(PROVIDER_RANK_CHEAPEST)
+        if policy == POLICY_FASTEST:
+            return list(PROVIDER_RANK_FASTEST)
+        if policy == POLICY_QUALITY:
+            return list(PROVIDER_RANK_QUALITY)
         primary = self.provider_for_model(model)
-        order = [primary] + [n for n in self._providers if n != primary]
+        return [primary] + [n for n in self._providers if n != primary]
+
+    def ordered_providers(
+        self, model: str, chaos_fail: str | None = None,
+        policy: str = "default",
+    ) -> list[tuple[str, Provider]]:
+        order = self._policy_order(model, policy)
+        for name in self._providers:
+            if name not in order:
+                order.append(name)
 
         result = []
         for name in order:
@@ -56,6 +75,8 @@ class Router:
                 log.warning("circuit open for %s, skipping", name)
                 continue
             result.append((name, provider))
+        if policy != "default":
+            log.info("routing policy=%s, order=%s", policy, [n for n, _ in result])
         return result
 
     def record_success(self, name: str) -> None:

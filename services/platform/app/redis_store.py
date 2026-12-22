@@ -37,13 +37,15 @@ class Store:
         self.r = redis
 
     async def create_team(
-        self, team_id: str, tok_limit: int = 0, inr_limit_micro: int = 0
+        self, team_id: str, tok_limit: int = 0, inr_limit_micro: int = 0,
+        routing_policy: str = "default",
     ) -> dict:
         key = TEAM_PREFIX + team_id
         await self.r.hset(key, mapping={
             "status": "active",
             "tok_limit": str(tok_limit),
             "inr_limit_micro": str(inr_limit_micro),
+            "routing_policy": routing_policy,
             "created_at": str(int(time.time())),
         })
         await self.r.sadd(TEAMS_INDEX, team_id)
@@ -60,6 +62,7 @@ class Store:
             "status": data.get("status", "active"),
             "tok_limit": int(data.get("tok_limit", 0)),
             "inr_limit_micro": int(data.get("inr_limit_micro", 0)),
+            "routing_policy": data.get("routing_policy", "default"),
             "tok_used": int(budget.get("tok_used", 0)),
             "inr_used_micro": int(budget.get("inr_used_micro", 0)),
             "created_at": int(data.get("created_at", 0)),
@@ -78,7 +81,7 @@ class Store:
         key = TEAM_PREFIX + team_id
         if not await self.r.exists(key):
             return None
-        allowed = {"status", "tok_limit", "inr_limit_micro"}
+        allowed = {"status", "tok_limit", "inr_limit_micro", "routing_policy"}
         mapping = {k: str(v) for k, v in fields.items() if k in allowed}
         if mapping:
             await self.r.hset(key, mapping=mapping)

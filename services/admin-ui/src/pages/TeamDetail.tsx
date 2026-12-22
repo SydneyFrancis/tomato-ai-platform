@@ -51,6 +51,12 @@ export default function TeamDetail() {
     load();
   };
 
+  const updateRoutingPolicy = async (policy: string) => {
+    if (!teamId) return;
+    await api.updateTeam(teamId, { routing_policy: policy } as any);
+    load();
+  };
+
   if (err) return <p className="text-red-600">{err}</p>;
   if (!team || !budget) return <p className="text-gray-400">Loading...</p>;
 
@@ -79,6 +85,28 @@ export default function TeamDetail() {
           </div>
           <p className="text-xs text-gray-400 mt-1">{pct.toFixed(1)}%</p>
         </div>
+      </div>
+
+      <div className="bg-white rounded-lg shadow-sm border p-5 mb-6">
+        <h3 className="text-sm font-medium text-gray-700 mb-3">Routing policy</h3>
+        <div className="flex gap-2">
+          {["default", "cheapest", "fastest", "quality"].map((p) => (
+            <button key={p} onClick={() => updateRoutingPolicy(p)}
+              className={`px-4 py-2 rounded-lg text-sm font-medium border transition-colors ${
+                team.routing_policy === p
+                  ? "bg-tomato-500 text-white border-tomato-500"
+                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+              }`}>
+              {p.charAt(0).toUpperCase() + p.slice(1)}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-gray-400 mt-2">
+          {team.routing_policy === "cheapest" && "Prefers lowest-cost providers (Gemini first)"}
+          {team.routing_policy === "fastest" && "Prefers lowest-latency providers (Gemini Flash first)"}
+          {team.routing_policy === "quality" && "Prefers highest-quality providers (OpenAI first)"}
+          {(team.routing_policy === "default" || !team.routing_policy) && "Routes based on model name (default)"}
+        </p>
       </div>
 
       <div className="flex items-center gap-3 mb-3">

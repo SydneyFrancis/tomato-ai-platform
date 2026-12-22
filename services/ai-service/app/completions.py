@@ -44,6 +44,7 @@ async def handle_completions(
     request_id = request.headers.get("X-Request-Id", "")
     team_id = request.headers.get("X-Tomato-Team", "")
     chaos = request.headers.get("X-Tomato-Chaos", "")
+    routing_policy = request.headers.get("X-Tomato-Routing-Policy", "default")
     budget_str = request.headers.get("X-Tomato-Budget-Remaining-Tokens", "")
     budget_remaining = int(budget_str) if budget_str.isdigit() else None
     chaos_fail = _parse_chaos(chaos)
@@ -66,7 +67,7 @@ async def handle_completions(
             return JSONResponse(cached, headers={HEADER_CACHE: "hit", HEADER_PROVIDER: "cache"})
 
     provider_body = build_provider_body(req, budget_remaining)
-    candidates = router.ordered_providers(req["model"], chaos_fail)
+    candidates = router.ordered_providers(req["model"], chaos_fail, routing_policy)
     if not candidates:
         return _error(502, "all_providers_failed", "No available providers.")
 
