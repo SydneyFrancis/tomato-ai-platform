@@ -24,6 +24,7 @@ import asyncio
 
 from . import guardrails, trace
 from .cache import SemanticCache
+from .json_validator import build_repair_messages, validate_json_output
 from .routing import Router
 from .schemas import build_provider_body, parse_chat_request
 
@@ -90,6 +91,7 @@ async def _json_response(
     redis_conn: Any,
     guardrails_enabled: bool,
 ) -> JSONResponse:
+    json_schema = req.get("json_schema")
     last_err = None
     for name, provider in candidates:
         try:
@@ -101,6 +103,28 @@ async def _json_response(
 
             if guardrails_enabled:
                 _redact_response(result)
+
+            if json_schema:
+                content = _first_content(result)
+                if content is not None:
+                    errors = validate_json_output(content, json_schema)
+                    if errors:
+                        log.info("json validation failed for %s, attempting repair: %s", request_id, errors[:3])
+                        repair_msgs = build_repair_messages(req["messages"], content, errors, json_schema)
+                        repair_body = dict(provider_body, messages=repair_msgs)
+                        try:
+                            start2 = time.monotonic()
+                            result = await provider.chat(repair_body)
+                            elapsed += (time.monotonic() - start2) * 1000
+                            if guardrails_enabled:
+                                _redact_response(result)
+                            content2 = _first_content(result)
+                            if content2 is not None:
+                                errors2 = validate_json_output(content2, json_schema)
+                                if errors2:
+                                    log.warning("repair retry also failed validation for %s: %s", request_id, errors2[:3])
+                        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                            log.warning("repair retry failed for %s: %s", request_id, exc)
 
             if cache:
                 asyncio.ensure_future(cache.put(req["model"], req["messages"], result, team_id))
@@ -158,6 +182,13 @@ async def _stream_response(
 
     log.error("all providers stream failed for %s: %s", request_id, last_err)
     return _error(502, "all_providers_failed", "Every candidate provider failed.")
+
+
+def _first_content(result: dict) -> str | None:
+    choices = result.get("choices", [])
+    if choices:
+        return choices[0].get("message", {}).get("content")
+    return None
 
 
 def _redact_response(result: dict) -> None:

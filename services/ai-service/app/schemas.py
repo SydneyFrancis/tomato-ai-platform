@@ -7,6 +7,12 @@ from typing import Any
 
 
 def parse_chat_request(body: dict[str, Any]) -> dict[str, Any]:
+    response_format = body.get("response_format")
+    json_schema = None
+    if isinstance(response_format, dict) and response_format.get("type") == "json_schema":
+        schema_obj = response_format.get("json_schema", {})
+        json_schema = schema_obj.get("schema") if isinstance(schema_obj, dict) else None
+
     return {
         "model": body.get("model", ""),
         "messages": body.get("messages", []),
@@ -19,6 +25,8 @@ def parse_chat_request(body: dict[str, Any]) -> dict[str, Any]:
         "top_p": body.get("top_p"),
         "n": body.get("n"),
         "stop": body.get("stop"),
+        "response_format": response_format,
+        "json_schema": json_schema,
     }
 
 
@@ -55,7 +63,7 @@ def build_provider_body(req: dict[str, Any], budget_remaining: int | None) -> di
     elif max_tokens is not None:
         body["max_tokens"] = max_tokens
 
-    for key in ("tools", "tool_choice", "temperature", "top_p", "n", "stop"):
+    for key in ("tools", "tool_choice", "temperature", "top_p", "n", "stop", "response_format"):
         if req.get(key) is not None:
             body[key] = req[key]
 
