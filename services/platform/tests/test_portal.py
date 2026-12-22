@@ -232,6 +232,31 @@ def test_claiming_root_locks_out_whoever_had_the_account(client):
     assert accept(_as(client), token).json()["is_root"]
 
 
+def test_nobody_can_slip_a_password_in_while_root_is_claimed(client):
+    """An admin knows a link for the account, uses it, and root is claimed before the password is saved."""
+    async def go():
+        users = main.users
+        boss = await users.create("boss@x.io")
+        used = await users.use_link(await users.new_link(boss.user_id))
+        unused = await users.new_link(boss.user_id)
+        token = await create_admin(users, "boss@x.io", root=True)
+        assert not await users.set_password(boss.user_id, "attacker", used[1])
+        assert await users.use_link(unused) is None
+        # Checks that passed just before the claim do not help either.
+        assert await users.new_link(boss.user_id) is None
+        assert not await users.set_access(boss.user_id, status="disabled")
+        root = await users.get(boss.user_id)
+        assert root.is_root and root.status == "invited" and root.password_hash == ""
+        assert (await users.use_link(token))[0] == boss.user_id
+    run(client, go)
+
+
+def test_root_needs_no_flag_to_get_a_new_link(admin):
+    token = run(admin, create_admin, main.users, ADMIN)
+    assert login(_as(admin), ADMIN).status_code == 200  # the old password works until the link is used
+    assert accept(_as(admin), token, "a brand new password").json()["is_root"]
+
+
 # --- roles and tenants ---
 
 ACTIONS = {
@@ -437,7 +462,7 @@ def test_session_sees_only_its_own_tenant(two_tenants):
         assert {e["tenant_id"] for e in user.get("/api/dashboard/traces").json()} == {tenant}
         assert list(user.get("/api/dashboard/analytics").json()["by_team"]) == [str(tenant)]
         assert [e["reason"] for e in user.get("/api/refunds").json()] == [label]
-        assert {e["tenant_id"] for e in user.get("/api/audit").json()} == {str(tenant)}
+        assert {e["tenant_id"] for e in user.get("/api/audit").json()} == {tenant}
         for path in (f"/api/teams/{other}", f"/api/teams/{other}/keys", f"/api/dashboard/traces?tenant_id={other}",
                      f"/api/refunds/{other}"):
             assert user.get(path).status_code == 404
@@ -584,6 +609,47 @@ def test_migration_keeps_what_the_new_version_already_wrote(admin):
         assert (await main.store.get_prompt(SEARCH, "p"))["template"] == "mine"
         assert await r.xlen(table("trace.events", PLATFORM)) == 2
         assert (await main.store.get_team(SEARCH))["name"] == "search"
+    run(admin, go)
+
+
+def test_migration_of_teams_named_like_numbers_keeps_their_usage(admin):
+    async def go():
+        r = main.store.r
+        await r.flushall()
+        for name, used in (("1", 91), ("2", 95), ("a", 77)):
+            await r.sadd("teams", name)
+            await r.hset(f"team:{name}", mapping={"status": "active", "tok_limit": "100"})
+            await r.hset(f"bud:{name}", mapping={"tok_used": str(used), "inr_used_micro": "5"})
+        await migrate(r)
+        assert [(t["name"], t["tok_used"], t["inr_used_micro"]) for t in await main.store.list_teams()] == [
+            ("1", 91, 5), ("2", 95, 5), ("a", 77, 5)]
+    run(admin, go)
+
+
+def test_migration_moves_prompts_when_there_was_no_team_yet(admin):
+    async def go():
+        r = main.store.r
+        await r.flushall()
+        await r.sadd("prompts", "p")
+        await r.hset("prompt:p", mapping={"name": "n", "active_version": "1", "latest_version": "1"})
+        await r.hset("prompt:p:v:1", mapping={"template": "hello"})
+        assert await migrate(r) and await migrate(r) == {}
+        assert (await main.store.get_prompt(PLATFORM, "p"))["template"] == "hello"
+        assert (await main.store.create_team())["tenant_id"] == 1
+    run(admin, go)
+
+
+def test_migration_keeps_old_and_new_events_with_the_same_id(admin):
+    async def go():
+        r = main.store.r
+        await r.flushall()
+        await r.xadd("trace.events", {"event": '{"status": 401}'}, id="5-0")
+        await r.sadd("refund:processed", "5-0")
+        await r.xadd(table("trace.events", PLATFORM), {"event": '{"tenant_id": 0, "status": 403}'}, id="5-0")
+        await migrate(r)
+        entries = await r.xrange(table("trace.events", PLATFORM))
+        assert [(i, json.loads(f["event"])["status"]) for i, f in entries] == [("5-0", 403), ("5-1", 401)]
+        assert await r.smembers(table("refund.processed", PLATFORM)) == {"5-1"}
     run(admin, go)
 
 

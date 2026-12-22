@@ -68,8 +68,8 @@ async def accept_link(body: AcceptLink, response: Response):
     problem = problem_with(body.password)
     if problem:
         raise HTTPException(400, problem)
-    user_id = await users.use_link(body.token)
-    if not user_id or not await users.set_password(user_id, await hash_password(body.password)):
+    user_id, token_version = await users.use_link(body.token) or ("", 0)
+    if not user_id or not await users.set_password(user_id, await hash_password(body.password), token_version):
         raise HTTPException(400, "This link has expired or was already used. Ask an admin for a new one.")
     user = await users.get(user_id)
     await users.audit(user_id, "password.set")

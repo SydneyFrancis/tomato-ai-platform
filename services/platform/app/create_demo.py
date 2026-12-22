@@ -38,7 +38,7 @@ async def create_demo(store: Store, users: UserStore, view_all: bool) -> str:
     await users.set_access(user.user_id, is_admin=False, status=ACTIVE)
     await users.replace_roles(user.user_id, {tenant_id: "member", **({PLATFORM: "viewer"} if view_all else {})})
     password = secrets.token_urlsafe(15)
-    await users.set_password(user.user_id, await hash_password(password))
+    await users.set_password(user.user_id, await hash_password(password), user.token_version)
     await users.audit("server", "user.create_demo", target=user.user_id)
     return password
 

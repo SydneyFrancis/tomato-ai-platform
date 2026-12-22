@@ -30,7 +30,7 @@ OLD_EVAL_RUNS = "eval_runs"
 
 async def migrate(r: aioredis.Redis) -> dict[str, int]:
     teams = sorted(await r.smembers(OLD_TEAMS))
-    if not teams:
+    if not await r.exists(OLD_TEAMS, OLD_TRACES, OLD_REFUND_LOG, OLD_EVAL_RUNS, *SHARED_SETS):
         return {}
     last = int(await r.get(TENANT_SEQUENCE) or 0)
     numbers = {team: last + n for n, team in enumerate(teams, start=1)}
@@ -42,6 +42,10 @@ async def migrate(r: aioredis.Redis) -> dict[str, int]:
 
     moved = {"tenants": len(teams), "keys": 0, "shared records": 0, "traces": 0, "refunds": 0}
     async with r.pipeline(transaction=True) as pipe:
+        # Before anything is written: a team named "7" has the same bud: key as tenant number 7.
+        # Cached answers are rebuilt by use.
+        for team in teams:
+            pipe.delete(f"team:{team}", f"bud:{team}", f"team_keys:{team}", f"sem_cache:{team}")
         for team in teams:
             moved["keys"] += await _move_team(r, pipe, team, numbers[team])
         for index, name in SHARED_SETS.items():
@@ -84,8 +88,6 @@ async def _move_team(r: aioredis.Redis, pipe, team: str, tenant_id: int) -> int:
             pipe.hdel(f"apikey:{hashed}", "team_id")
             keys += 1
         pipe.delete(f"keymap:{key_id}")
-    # Cached answers are rebuilt by use.
-    pipe.delete(f"team:{team}", f"bud:{team}", f"team_keys:{team}", f"sem_cache:{team}")
     return keys
 
 
@@ -105,21 +107,31 @@ async def _move_traces(r: aioredis.Redis, pipe, numbered) -> int:
     """Rebuild each tenant's stream in id order, because Redis only appends newer ids."""
     old = await r.xrange(OLD_TRACES)
     processed = await r.smembers(OLD_REFUND_PROCESSED)
-    streams: dict[int, dict[str, dict]] = {}
+    streams: dict[int, dict[tuple[int, int], dict]] = {}
     for entry_id, fields in old:
         field = "data" if "data" in fields else "event"
         event = numbered(json.loads(fields.get(field) or "{}"))
         tenant_id = event["tenant_id"]
-        streams.setdefault(tenant_id, {})[entry_id] = {field: json.dumps(event)}
+        if tenant_id not in streams:
+            newer = await r.xrange(table(OLD_TRACES, tenant_id))
+            streams[tenant_id] = {_id_parts(i): f for i, f in newer}
+        ms, seq = _id_parts(entry_id)
+        while (ms, seq) in streams[tenant_id]:  # an old and a new event from the same millisecond
+            seq += 1
+        streams[tenant_id][ms, seq] = {field: json.dumps(event)}
         if entry_id in processed:
-            pipe.sadd(table("refund.processed", tenant_id), entry_id)
+            pipe.sadd(table("refund.processed", tenant_id), f"{ms}-{seq}")
     for tenant_id, entries in streams.items():
         key = table(OLD_TRACES, tenant_id)
-        entries |= dict(await r.xrange(key))
         pipe.delete(key)
-        for entry_id in sorted(entries, key=lambda i: tuple(map(int, i.split("-")))):
-            pipe.xadd(key, entries[entry_id], id=entry_id)
+        for ms, seq in sorted(entries):
+            pipe.xadd(key, entries[ms, seq], id=f"{ms}-{seq}")
     return len(old)
+
+
+def _id_parts(entry_id: str) -> tuple[int, int]:
+    ms, seq = entry_id.split("-")
+    return int(ms), int(seq)
 
 
 async def main() -> None:

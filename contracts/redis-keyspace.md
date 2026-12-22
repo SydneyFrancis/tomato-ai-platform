@@ -20,7 +20,7 @@ to find anything.
 |---|---|---|---|---|
 | `tenants` | HASH | tenant_id -> name (may be empty). The list of all tenants | platform | platform, ai-service |
 | `tenant_sequence` | STRING | last number given out | platform | platform |
-| `tenant:{tenant_id}` | HASH | `tenant_id`, `status` (`active`/`disabled`), `tok_limit`, `inr_limit_micro` (0 or missing = unlimited), `routing_policy` (`default`/`cheapest`/`fastest`/`quality`), `created_at`. A key whose tenant record is missing is refused | platform | gateway, platform |
+| `tenant:{tenant_id}` | HASH | `tenant_id`, `status` (`active`/`disabled`), `tok_limit`, `inr_limit_micro` (0 or missing = unlimited), `routing_policy` (`default`/`cheapest`/`fastest`/`quality`), `blocked_topics` (optional JSON list of strings), `created_at`. A key whose tenant record is missing is refused | platform | gateway, platform, ai-service (`blocked_topics`) |
 | `tenant_members:{tenant_id}` | HASH | user id -> `viewer`/`member`/`owner`. On tenant 0 the role covers every tenant | platform | platform |
 | `bud:{tenant_id}` | HASH | `tok_used`, `inr_used_micro` | gateway (settlement), platform (reset, token refunds) | gateway, platform |
 | `api_keys:{tenant_id}` | HASH | key id -> sha256 of the API key | platform | platform |

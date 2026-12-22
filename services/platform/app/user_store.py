@@ -40,8 +40,27 @@ redis.call('SADD', KEYS[3], ARGV[1])
 return 1
 """
 
-# KEYS user. ARGV link hash, user_id, ttl, link prefix. Replaces any earlier link.
+# KEYS root_user, user. ARGV user_id, link hash, ttl, link prefix. Makes this user root if nobody is, and opens
+# the link that sets the root password. One step, so nobody who knows the account can slip in between.
+CLAIM_ROOT = """
+local root = redis.call('GET', KEYS[1])
+if root and root ~= ARGV[1] then return 0 end
+local old_link = redis.call('HGET', KEYS[2], 'link_hash')
+if old_link then redis.call('DEL', ARGV[4] .. old_link) end
+if not root then
+  redis.call('SET', KEYS[1], ARGV[1])
+  redis.call('HDEL', KEYS[2], 'password_hash')
+  redis.call('HSET', KEYS[2], 'status', 'invited', 'is_admin', '1')
+  redis.call('HINCRBY', KEYS[2], 'token_version', 1)
+end
+redis.call('HSET', KEYS[2], 'link_hash', ARGV[2])
+redis.call('SET', ARGV[4] .. ARGV[2], ARGV[1], 'EX', ARGV[3])
+return 1
+"""
+
+# KEYS user, root_user. ARGV link hash, user_id, ttl, link prefix. Replaces any earlier link. Never for root.
 NEW_LINK = """
+if redis.call('GET', KEYS[2]) == ARGV[2] then return 0 end
 local current = redis.call('HMGET', KEYS[1], 'status', 'link_hash')
 if not current[1] or current[1] == 'disabled' then return 0 end
 if current[2] then redis.call('DEL', ARGV[4] .. current[2]) end
@@ -50,42 +69,44 @@ redis.call('SET', ARGV[4] .. ARGV[1], ARGV[2], 'EX', ARGV[3])
 return 1
 """
 
-# KEYS user_link. ARGV link hash, user prefix. Returns the user id once.
+# KEYS user_link. ARGV link hash, user prefix. Returns the user id and token_version once.
 USE_LINK = """
 local user_id = redis.call('GET', KEYS[1])
 if not user_id then return false end
 redis.call('DEL', KEYS[1])
 local user = ARGV[2] .. user_id
-local current = redis.call('HMGET', user, 'status', 'link_hash')
+local current = redis.call('HMGET', user, 'status', 'link_hash', 'token_version')
 if current[1] == 'disabled' or current[2] ~= ARGV[1] then return false end
 redis.call('HDEL', user, 'link_hash')
-return user_id
+return {user_id, current[3]}
 """
 
-# KEYS user. ARGV password hash. Ends existing sessions.
+# KEYS user. ARGV password hash, token_version seen when the link was used. Ends existing sessions. Refused if the
+# account changed in between, for example because it became root.
 SET_PASSWORD = """
-local status = redis.call('HGET', KEYS[1], 'status')
-if not status or status == 'disabled' then return 0 end
+local current = redis.call('HMGET', KEYS[1], 'status', 'token_version')
+if not current[1] or current[1] == 'disabled' or current[2] ~= ARGV[2] then return 0 end
 redis.call('HSET', KEYS[1], 'password_hash', ARGV[1], 'status', 'active')
 redis.call('HINCRBY', KEYS[1], 'token_version', 1)
 return 1
 """
 
-# KEYS user. ARGV is_admin or '', status or '', link prefix. Disabling ends sessions and the open link.
+# KEYS user, root_user. ARGV user_id, is_admin or '', status or '', link prefix. Disabling ends sessions and the open link.
 SET_ACCESS = """
+if redis.call('GET', KEYS[2]) == ARGV[1] then return 0 end
 local current = redis.call('HMGET', KEYS[1], 'is_admin', 'status', 'password_hash', 'link_hash')
 if not current[2] then return 0 end
 local status = current[2]
-if ARGV[2] == 'disabled' then
+if ARGV[3] == 'disabled' then
   status = 'disabled'
-elseif ARGV[2] == 'active' and status == 'disabled' then
+elseif ARGV[3] == 'active' and status == 'disabled' then
   status = (current[3] and current[3] ~= '') and 'active' or 'invited'
 end
-redis.call('HSET', KEYS[1], 'is_admin', ARGV[1] ~= '' and ARGV[1] or current[1], 'status', status)
+redis.call('HSET', KEYS[1], 'is_admin', ARGV[2] ~= '' and ARGV[2] or current[1], 'status', status)
 if status == 'disabled' and current[2] ~= 'disabled' then
   redis.call('HINCRBY', KEYS[1], 'token_version', 1)
   if current[4] then
-    redis.call('DEL', ARGV[3] .. current[4])
+    redis.call('DEL', ARGV[4] .. current[4])
     redis.call('HDEL', KEYS[1], 'link_hash')
   end
 end
@@ -139,10 +160,16 @@ class UserStore:
     async def root_id(self) -> str | None:
         return await self.r.get(ROOT_USER)
 
-    async def claim_root(self, user_id: str) -> bool:
-        """Make this user root. Only the first claim succeeds; there is no way to transfer it."""
-        await self.r.set(ROOT_USER, user_id, nx=True)
-        return await self.root_id() == user_id
+    async def claim_root(self, user_id: str) -> str | None:
+        """Make this user root and return a one-time token, or None if someone else is root.
+
+        The first claim also drops the password and every session, because someone else may have them.
+        """
+        token = secrets.token_urlsafe(32)
+        claimed = await self.r.eval(
+            CLAIM_ROOT, 2, ROOT_USER, USER_PREFIX + user_id, user_id, _sha256(token), LINK_TTL_SECONDS, USER_LINK_PREFIX,
+        )
+        return token if claimed else None
 
     async def get_by_email(self, email: str) -> User | None:
         user_id = await self.r.get(USER_EMAIL_PREFIX + normalize_email(email))
@@ -164,27 +191,30 @@ class UserStore:
         return await self.get(user_id) if created else None
 
     async def new_link(self, user_id: str) -> str | None:
-        """Return a one-time token, or None if the user is missing or disabled."""
+        """Return a one-time token, or None if the user is missing, disabled or root."""
         token = secrets.token_urlsafe(32)
         made = await self.r.eval(
-            NEW_LINK, 1, USER_PREFIX + user_id, _sha256(token), user_id, LINK_TTL_SECONDS, USER_LINK_PREFIX,
+            NEW_LINK, 2, USER_PREFIX + user_id, ROOT_USER, _sha256(token), user_id, LINK_TTL_SECONDS, USER_LINK_PREFIX,
         )
         return token if made else None
 
-    async def use_link(self, token: str) -> str | None:
+    async def use_link(self, token: str) -> tuple[str, int] | None:
+        """Return the user id and token_version, once."""
         link_hash = _sha256(token)
-        return await self.r.eval(USE_LINK, 1, USER_LINK_PREFIX + link_hash, link_hash, USER_PREFIX)
+        used = await self.r.eval(USE_LINK, 1, USER_LINK_PREFIX + link_hash, link_hash, USER_PREFIX)
+        return (used[0], int(used[1])) if used else None
 
-    async def set_password(self, user_id: str, password_hash: str) -> bool:
+    async def set_password(self, user_id: str, password_hash: str, token_version: int) -> bool:
+        """Return False if the account was disabled or changed since token_version was read."""
         return bool(await self.r.eval(
-            SET_PASSWORD, 1, USER_PREFIX + user_id, password_hash,
+            SET_PASSWORD, 1, USER_PREFIX + user_id, password_hash, token_version,
         ))
 
     async def set_access(self, user_id: str, is_admin: bool | None = None, status: str | None = None) -> bool:
-        """Return False if there is no such user."""
+        """Return False if there is no such user, or it is root."""
         admin_arg = "" if is_admin is None else str(int(is_admin))
         return bool(await self.r.eval(
-            SET_ACCESS, 1, USER_PREFIX + user_id, admin_arg, status or "", USER_LINK_PREFIX,
+            SET_ACCESS, 2, USER_PREFIX + user_id, ROOT_USER, user_id, admin_arg, status or "", USER_LINK_PREFIX,
         ))
 
     async def members(self, tenant_id: int) -> dict[str, str]:
@@ -205,14 +235,6 @@ class UserStore:
                     pipe.hset(table("tenant_members", tenant_id), user_id, roles[tenant_id])
                 else:
                     pipe.hdel(table("tenant_members", tenant_id), user_id)
-            await pipe.execute()
-
-    async def reset_credentials(self, user_id: str) -> None:
-        """Drop the password and end every session, so only a new link lets anyone in."""
-        async with self.r.pipeline(transaction=True) as pipe:
-            pipe.hdel(USER_PREFIX + user_id, "password_hash")
-            pipe.hset(USER_PREFIX + user_id, "status", INVITED)
-            pipe.hincrby(USER_PREFIX + user_id, "token_version", 1)
             await pipe.execute()
 
     async def record_login(self, user_id: str) -> None:
@@ -256,5 +278,5 @@ class UserStore:
             for tenant_id in tenant_ids:
                 pipe.xrevrange(table("audit.events", tenant_id), count=count)
             logs = await pipe.execute()
-        events = [{"id": entry_id, **fields} for log in logs for entry_id, fields in log]
+        events = [{"id": entry_id, **fields, "tenant_id": int(fields["tenant_id"])} for log in logs for entry_id, fields in log]
         return sorted(events, key=lambda e: tuple(map(int, e["id"].split("-"))), reverse=True)[:count]

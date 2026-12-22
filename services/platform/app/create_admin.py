@@ -28,14 +28,14 @@ async def create_admin(users: UserStore, email: str, root: bool = False) -> str 
     if root and await users.root_id() not in (None, user and user.user_id):
         return None
     user = user or await users.create(email)
-    if root and not user.is_root:
-        # Someone else may know this account's password or have it open.
-        await users.reset_credentials(user.user_id)
-        if not await users.claim_root(user.user_id):
-            return None
-    await users.set_access(user.user_id, is_admin=True, status=ACTIVE)
-    await users.audit("server", "user.create_root" if root else "user.create_admin", target=user.user_id)
-    return await users.new_link(user.user_id)
+    if root or user.is_root:
+        token = await users.claim_root(user.user_id)
+    else:
+        await users.set_access(user.user_id, is_admin=True, status=ACTIVE)
+        token = await users.new_link(user.user_id)
+    if token:
+        await users.audit("server", "user.create_root" if root else "user.create_admin", target=user.user_id)
+    return token
 
 
 async def main(email: str, root: bool) -> None:
