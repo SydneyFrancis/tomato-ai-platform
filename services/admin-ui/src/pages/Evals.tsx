@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, Dataset, EvalRun, EvalSummaryRow } from "../api";
+import { useSession } from "../session";
 
 export default function Evals() {
+  const canWrite = useSession().can("write");
   const [tab, setTab] = useState<"datasets" | "runs">("runs");
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [runs, setRuns] = useState<EvalRun[]>([]);
@@ -63,7 +65,7 @@ export default function Evals() {
       {tab === "datasets" && (
         <>
           <div className="flex justify-end mb-3">
-            <button onClick={() => setShowCreate(!showCreate)} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600">New dataset</button>
+            {canWrite && <button onClick={() => setShowCreate(!showCreate)} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600">New dataset</button>}
           </div>
           {showCreate && (
             <div className="bg-white border rounded-lg p-4 mb-4 space-y-3">
@@ -96,7 +98,7 @@ export default function Evals() {
       {tab === "runs" && (
         <>
           <div className="flex justify-end mb-3">
-            <button onClick={() => setShowNewRun(!showNewRun)} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600">New eval run</button>
+            {canWrite && <button onClick={() => setShowNewRun(!showNewRun)} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600">New eval run</button>}
           </div>
           {showNewRun && (
             <div className="bg-white border rounded-lg p-4 mb-4 space-y-3">

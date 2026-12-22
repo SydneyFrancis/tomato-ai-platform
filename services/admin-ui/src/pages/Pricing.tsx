@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
-import { api, Price } from "../api";
+import { api, PLATFORM, Price } from "../api";
+import { useSession } from "../session";
 
 export default function Pricing() {
+  const { user } = useSession();
+  const isAdmin = !!user?.is_admin && user.tenant_id === PLATFORM;
   const [prices, setPrices] = useState<Price[]>([]);
   const [form, setForm] = useState({ model: "", in_micro_per_1k: 150, out_micro_per_1k: 600 });
   const [err, setErr] = useState("");
@@ -22,7 +25,7 @@ export default function Pricing() {
       <h2 className="text-xl font-semibold mb-4">Model pricing</h2>
       {err && <p className="text-red-600 mb-4">{err}</p>}
 
-      <div className="bg-white border rounded-lg p-4 mb-6 flex gap-3 items-end">
+      {isAdmin && <div className="bg-white border rounded-lg p-4 mb-6 flex gap-3 items-end">
         <div className="flex-1">
           <label className="text-xs text-gray-500 block mb-1">Model</label>
           <input value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} className="border rounded px-3 py-2 text-sm w-full" placeholder="gpt-4o" />
@@ -36,7 +39,7 @@ export default function Pricing() {
           <input type="number" value={form.out_micro_per_1k} onChange={(e) => setForm({ ...form, out_micro_per_1k: +e.target.value })} className="border rounded px-3 py-2 text-sm w-32" />
         </div>
         <button onClick={save} className="px-4 py-2 bg-gray-900 text-white rounded text-sm whitespace-nowrap">Set price</button>
-      </div>
+      </div>}
 
       <div className="bg-white rounded-lg shadow-sm border overflow-x-auto">
         <table className="w-full text-sm">

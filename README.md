@@ -58,6 +58,8 @@ Create a `.env` file:
 
 ```bash
 INTERNAL_TOKEN=your-random-internal-token
+JWT_SECRET=...               # required, signs portal sessions: openssl rand -hex 32
+TOMATO_TEST_HOOKS=1          # local only: enables the /api/eval helpers used below
 OPENAI_API_KEY=sk-...        # optional, for real OpenAI calls
 GEMINI_API_KEY=AIza...       # optional, for real Gemini calls
 ```
@@ -82,7 +84,7 @@ curl http://localhost:8001/health    # platform
 # Create a test team
 curl -X POST http://localhost:8001/api/eval/team \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "demo"}'
+  -d '{"name": "demo"}'
 
 # Use the returned API key
 curl http://localhost:8080/v1/chat/completions \
@@ -91,9 +93,28 @@ curl http://localhost:8080/v1/chat/completions \
   -d '{"model": "mock", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-### 4. Admin UI
+### 4. Portal
 
-Open [http://localhost:3000](http://localhost:3000) in your browser. Default admin token: `admin`.
+Claim the root account, then open the printed link to choose a password:
+
+```bash
+docker compose exec platform python -m app.create_admin you@example.com --root
+```
+
+The portal is at [http://localhost:3000](http://localhost:3000). Run the same command again if the link expires or the password is lost. Root is the server owner: one account with all access, which can only be claimed on the server and cannot be transferred or changed in the portal. `python -m app.create_demo` creates a demo account limited to one small team.
+
+People join by invitation, and each has a role per team:
+
+| Role | Can |
+|------|-----|
+| Viewer | See the team, its keys (never the secret), budget, and traces |
+| Member | Also create API keys and set the routing policy |
+| Owner | Also revoke keys, disable the team, and manage its members |
+| Admin | Everything, including users, teams, budgets, and pricing |
+
+Each team is a tenant, identified by a unique number (the name is an optional label), with its own dashboard, prompts, datasets, evals, traces, and audit log. A session works in one team at a time; switch with the menu at the top left. A role on "All teams" covers every team.
+
+Upgrading from a version without portal login: stop the gateway, ai-service and platform, run `docker compose run --build --rm platform python -m app.migrate_tenants` once, and start with `docker compose up -d --build` after it prints "Moved".
 
 ## API Contract
 
@@ -124,18 +145,27 @@ curl http://localhost:8080/v1/chat/completions \
 
 **Error codes:** `invalid_api_key` (401), `team_disabled` (403), `rate_limit_rpm` (429), `budget_tokens` (429), `budget_inr` (429), `invalid_request` (400), `all_providers_failed` (502).
 
-### Platform Admin API
+### Portal API
 
-All admin endpoints require `Authorization: Bearer <admin_token>`.
+Used by the portal with its session cookie from `POST /api/auth/login`. Requests that change data must send `Content-Type: application/json`. A team you cannot see returns 404. Every route and the access it needs is listed in `services/platform/tests/test_access.py`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/teams` | Create team |
+| POST | `/api/auth/login`, `/api/auth/accept`, `/api/auth/logout` | Sign in, set a password from a link, sign out everywhere |
+| POST | `/api/auth/switch` | Get a session for another of your teams |
+| GET | `/api/auth/me` | Signed-in user and their access |
+| GET, POST | `/api/users` | List users, invite one |
+| PUT | `/api/users/{id}` | Change access, disable, enable |
+| POST | `/api/users/{id}/link` | New one-time password link |
+| GET, PUT | `/api/teams/{id}/members` | List members, set someone's role |
+| DELETE | `/api/teams/{id}/members/{user_id}` | Remove a member |
+| GET | `/api/audit` | Who did what in this team |
+| POST | `/api/teams` | Create team; returns its number, used as `{id}` below |
 | GET | `/api/teams` | List teams |
 | PUT | `/api/teams/{id}` | Update team (enable/disable) |
 | POST | `/api/teams/{id}/keys` | Issue API key |
 | GET | `/api/teams/{id}/keys` | List keys |
-| DELETE | `/api/teams/{id}/keys/{hash}` | Revoke key |
+| DELETE | `/api/teams/{id}/keys/{key_id}` | Revoke key |
 | GET | `/api/teams/{id}/budget` | Get budget usage |
 | POST | `/api/teams/{id}/budget/reset` | Reset budget |
 | PUT | `/api/pricing/{model}` | Set model pricing |
@@ -146,7 +176,7 @@ All admin endpoints require `Authorization: Bearer <admin_token>`.
 | GET | `/api/dashboard/stats` | Dashboard statistics |
 | GET | `/api/dashboard/traces` | Recent traces |
 | POST | `/api/refunds/scan` | Auto-scan for refundable errors |
-| POST | `/api/refunds/{team_id}` | Manual refund |
+| POST | `/api/refunds/{id}` | Manual refund |
 | GET | `/api/refunds` | Refund log |
 
 ### Test Hooks (enabled with `TOMATO_TEST_HOOKS=1`)
@@ -164,13 +194,16 @@ All admin endpoints require `Authorization: Bearer <admin_token>`.
 # AI service (23 tests)
 cd services/ai-service && python -m pytest tests/ -v
 
-# Platform service (14 tests)
-cd services/platform && python -m pytest tests/ -v
+# Platform service
+cd services/platform && pip install -r requirements-dev.txt && python -m pytest tests/ -v
+
+# Gateway (Go runs in Docker, no local install needed)
+docker run --rm -v "$PWD/services/gateway":/src -w /src golang:1.26-alpine go test ./...
 ```
 
 ### End-to-end tests (44 tests)
 
-Requires the full stack running with `TOMATO_TEST_HOOKS=1`:
+Requires the full stack running with `TOMATO_TEST_HOOKS=1`. The tests sign in as an admin they create with `docker compose exec`:
 
 ```bash
 python3 tests/e2e_test.py
@@ -225,7 +258,7 @@ tomato-ai-platform/
 │   │   └── tests/        # Unit tests (23)
 │   ├── platform/         # Python - admin API, dashboard, refund agent
 │   │   ├── app/          # FastAPI application
-│   │   └── tests/        # Unit tests (14)
+│   │   └── tests/        # Unit tests
 │   └── admin-ui/         # React + TypeScript + Tailwind
 │       └── src/          # Components, pages, API client
 ├── contracts/            # HTTP + Redis keyspace contracts

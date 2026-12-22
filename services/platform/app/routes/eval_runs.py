@@ -6,7 +6,9 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..auth import require_admin
+from ..auth import require_tenant
+from ..eval_runner import run_eval
+from ..roles import READ, WRITE, Session
 
 router = APIRouter(prefix="/api/eval-runs", tags=["eval-runs"])
 
@@ -17,59 +19,57 @@ class CreateEvalRun(BaseModel):
     versions: list[int]
     models: list[str]
     api_key: str
-    gateway_url: str = "http://gateway:8080"
     judge_model: str | None = None
 
 
 @router.post("")
-async def start_eval_run(body: CreateEvalRun, _=Depends(require_admin)):
-    from ..main import store
-    from ..eval_runner import run_eval
+async def start_eval_run(body: CreateEvalRun, session: Session = Depends(require_tenant(WRITE))):
+    from ..main import settings, store
 
     if len(body.versions) < 1:
         raise HTTPException(400, "At least one version required")
     if len(body.models) < 1:
         raise HTTPException(400, "At least one model required")
 
-    ds = await store.get_dataset(body.dataset_id)
+    ds = await store.get_dataset(session.tenant_id, body.dataset_id)
     if not ds:
         raise HTTPException(404, "Dataset not found")
 
-    prompt = await store.get_prompt(body.prompt_id)
+    prompt = await store.get_prompt(session.tenant_id, body.prompt_id)
     if not prompt:
         raise HTTPException(404, "Prompt not found")
 
     run_id = f"run_{secrets.token_hex(8)}"
     run = await store.create_eval_run(
-        run_id, body.prompt_id, body.dataset_id, body.versions, body.models,
+        session.tenant_id, run_id, body.prompt_id, body.dataset_id, body.versions, body.models,
     )
     asyncio.create_task(run_eval(
-        store, run_id, body.prompt_id, body.dataset_id,
-        body.versions, body.models, body.api_key, body.gateway_url,
+        store, session.tenant_id, run_id, body.prompt_id, body.dataset_id,
+        body.versions, body.models, body.api_key, settings.gateway_url,
         body.judge_model,
     ))
     return run
 
 
 @router.get("")
-async def list_eval_runs(_=Depends(require_admin)):
+async def list_eval_runs(session: Session = Depends(require_tenant(READ))):
     from ..main import store
-    return await store.list_eval_runs()
+    return await store.list_eval_runs(session.tenant_id)
 
 
 @router.get("/{run_id}")
-async def get_eval_run(run_id: str, _=Depends(require_admin)):
+async def get_eval_run(run_id: str, session: Session = Depends(require_tenant(READ))):
     from ..main import store
-    run = await store.get_eval_run(run_id)
+    run = await store.get_eval_run(session.tenant_id, run_id)
     if not run:
         raise HTTPException(404, "Eval run not found")
     return run
 
 
 @router.get("/{run_id}/summary")
-async def eval_run_summary(run_id: str, _=Depends(require_admin)):
+async def eval_run_summary(run_id: str, session: Session = Depends(require_tenant(READ))):
     from ..main import store
-    run = await store.get_eval_run(run_id)
+    run = await store.get_eval_run(session.tenant_id, run_id)
     if not run:
         raise HTTPException(404, "Eval run not found")
 

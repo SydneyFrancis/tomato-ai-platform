@@ -1,16 +1,24 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 MICRO_INR = 1_000_000
 DEFAULT_RPM = 60
 DEFAULT_TOK_LIMIT = 1_000_000
 DEFAULT_INR_LIMIT_MICRO = 500 * MICRO_INR
+JWT_SECRET_MIN_LENGTH = 32
 
 
 class Settings(BaseSettings):
     listen_port: int = 8001
     redis_url: str = "redis://localhost:6379/0"
-    admin_token: str = ""
     internal_token: str = ""
     test_hooks: bool = False
+    # Signs portal sessions. No default on purpose: platform must not start without it.
+    jwt_secret: str = Field(min_length=JWT_SECRET_MIN_LENGTH)
+    # Where the portal is served. Checked against Origin and used to build one-time links.
+    portal_origin: str = "http://localhost:3000"
+    # Only turn off for plain-HTTP local use.
+    cookie_secure: bool = True
+    gateway_url: str = "http://gateway:8080"
 
-    model_config = {"env_prefix": "TOMATO_"}
+    model_config = {"env_prefix": "TOMATO_", "hide_input_in_errors": True}

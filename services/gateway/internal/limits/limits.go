@@ -42,13 +42,12 @@ var (
 
 // Decision is the result of admission.
 type Decision struct {
-	Outcome           string
-	KeyID             string
-	TeamID            string
-	RetryAfter        int
-	RemainingTokens   int64
-	RemainingINRMicro int64
-	RoutingPolicy     string
+	Outcome         string
+	KeyID           string
+	TenantID        int64 // 0 when the key is unknown
+	RetryAfter      int
+	RemainingTokens int64
+	RoutingPolicy   string
 }
 
 // Limits talks to Redis.
@@ -68,26 +67,28 @@ func HashKey(apiKey string) string {
 }
 
 // Admit checks the key, the rpm limit and the team budget.
-// Returns the remaining token and INR budget so the gateway can forward them
-// to ai-service, which caps output at that limit.
+// Returns the remaining token budget so the gateway can forward it to
+// ai-service, which caps output at that limit.
 func (l *Limits) Admit(ctx context.Context, apiKey string, estInputTokens int64, now time.Time) (Decision, error) {
 	reply, err := admitScript.Run(ctx, l.rdb, []string{apiKeyPrefix + HashKey(apiKey)},
 		estInputTokens, now.Unix()/secondsPerSlot).StringSlice()
 	if err != nil {
 		return Decision{}, fmt.Errorf("admit: %w", err)
 	}
-	if len(reply) != 6 {
+	if len(reply) != 5 {
 		return Decision{}, fmt.Errorf("admit: unexpected reply %v", reply)
 	}
+	tenantID, err := strconv.ParseInt(reply[2], 10, 64)
+	if err != nil {
+		return Decision{}, fmt.Errorf("admit: tenant_id is not a number: %w", err)
+	}
 	remaining, _ := strconv.ParseInt(reply[3], 10, 64)
-	remainingINR, _ := strconv.ParseInt(reply[4], 10, 64)
 	d := Decision{
-		Outcome:           reply[0],
-		KeyID:             reply[1],
-		TeamID:            reply[2],
-		RemainingTokens:   remaining,
-		RemainingINRMicro: remainingINR,
-		RoutingPolicy:     reply[5],
+		Outcome:         reply[0],
+		KeyID:           reply[1],
+		TenantID:        tenantID,
+		RemainingTokens: remaining,
+		RoutingPolicy:   reply[4],
 	}
 	if d.Outcome == OutcomeRateLimit {
 		d.RetryAfter = secondsPerSlot - int(now.Unix()%secondsPerSlot)
@@ -97,8 +98,8 @@ func (l *Limits) Admit(ctx context.Context, apiKey string, estInputTokens int64,
 
 // Settle adds real usage to the team's budget and returns the charged cost
 // in micro-INR.
-func (l *Limits) Settle(ctx context.Context, teamID, model string, promptTokens, completionTokens int64) (int64, error) {
-	cost, err := settleScript.Run(ctx, l.rdb, []string{budgetPrefix + teamID},
+func (l *Limits) Settle(ctx context.Context, tenantID int64, model string, promptTokens, completionTokens int64) (int64, error) {
+	cost, err := settleScript.Run(ctx, l.rdb, []string{budgetPrefix + strconv.FormatInt(tenantID, 10)},
 		model, promptTokens, completionTokens).Int64()
 	if err != nil {
 		return 0, fmt.Errorf("settle: %w", err)

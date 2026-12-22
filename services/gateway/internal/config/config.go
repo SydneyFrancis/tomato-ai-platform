@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -16,8 +15,7 @@ const (
 	defaultMaxBodyBytes          = 4 << 20
 	defaultUpstreamHeaderTimeout = 120 * time.Second
 	defaultRedisPoolSize         = 256
-	defaultTraceStream           = "trace.events"
-	defaultTraceMaxLen           = 1_000_000
+	defaultTraceMaxLen           = 10_000 // per tenant
 	defaultLogLevel              = "info"
 )
 
@@ -27,11 +25,9 @@ type Config struct {
 	RedisURL              string
 	RedisPoolSize         int
 	AIServiceURL          string
-	AIServiceHTTPBase     string // HTTP base URL for requests (differs from AIServiceURL when using Unix sockets)
 	InternalToken         string
 	MaxBodyBytes          int64
 	UpstreamHeaderTimeout time.Duration
-	TraceStream           string
 	TraceMaxLen           int64
 	LogLevel              string
 	TestHooks             bool
@@ -41,16 +37,10 @@ type Config struct {
 func Load() (Config, error) {
 	var err error
 	cfg := Config{
-		ListenAddr:   str("LISTEN_ADDR", defaultListenAddr),
+		ListenAddr:   ListenAddr(),
 		RedisURL:     str("REDIS_URL", defaultRedisURL),
 		AIServiceURL: str("AI_SERVICE_URL", defaultAIServiceURL),
-		TraceStream:  str("TRACE_STREAM", defaultTraceStream),
 		LogLevel:     str("LOG_LEVEL", defaultLogLevel),
-	}
-	if strings.HasPrefix(cfg.AIServiceURL, "unix://") {
-		cfg.AIServiceHTTPBase = "http://localhost"
-	} else {
-		cfg.AIServiceHTTPBase = cfg.AIServiceURL
 	}
 	cfg.TestHooks = os.Getenv("TOMATO_TEST_HOOKS") == "1"
 	cfg.InternalToken = os.Getenv("INTERNAL_TOKEN")
@@ -74,6 +64,12 @@ func Load() (Config, error) {
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+// ListenAddr is the address the gateway listens on. The container health check
+// uses it without loading the full configuration.
+func ListenAddr() string {
+	return str("LISTEN_ADDR", defaultListenAddr)
 }
 
 func str(key, fallback string) string {

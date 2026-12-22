@@ -5,7 +5,7 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "${REDIS_PORT:-16379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-16379}:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -51,11 +51,13 @@ services:
     build: ./services/platform
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
-      TOMATO_ADMIN_TOKEN: ${ADMIN_TOKEN:-admin}
+      TOMATO_JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
+      TOMATO_PORTAL_ORIGIN: http://localhost:${ADMIN_UI_PORT:-3000}
+      TOMATO_COOKIE_SECURE: "false"  # plain HTTP on localhost only
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
     ports:
-      - "${PLATFORM_PORT:-8001}:8001"
+      - "127.0.0.1:${PLATFORM_PORT:-8001}:8001"
     depends_on:
       redis:
         condition: service_healthy
@@ -63,6 +65,7 @@ services:
 
   gateway:
     build: ./services/gateway
+    stop_grace_period: 40s  # longer than the gateway's own 35s shutdown
     environment:
       LISTEN_ADDR: ":8080"
       REDIS_URL: redis://redis:6379/0
@@ -82,7 +85,7 @@ services:
   admin-ui:
     build: ./services/admin-ui
     ports:
-      - "${ADMIN_UI_PORT:-3000}:3000"
+      - "127.0.0.1:${ADMIN_UI_PORT:-3000}:3000"
     depends_on:
       - platform
     restart: unless-stopped

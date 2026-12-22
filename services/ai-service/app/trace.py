@@ -15,14 +15,18 @@ except ImportError:
 
 import redis.asyncio as aioredis
 
+from .config import PLATFORM_TENANT
+
 log = logging.getLogger(__name__)
 
-STREAM_KEY = "trace.events"
+STREAM_PREFIX = "trace.events:"
+MAX_EVENTS_PER_TENANT = 10_000
 
 
 async def _do_emit(r: aioredis.Redis, event: dict[str, Any]) -> None:
     try:
-        await r.xadd(STREAM_KEY, {"data": _dumps(event)}, maxlen=100_000)
+        stream = f"{STREAM_PREFIX}{event.get('tenant_id', PLATFORM_TENANT)}"
+        await r.xadd(stream, {"data": _dumps(event)}, maxlen=MAX_EVENTS_PER_TENANT)
     except Exception:
         log.exception("failed to emit trace event")
 

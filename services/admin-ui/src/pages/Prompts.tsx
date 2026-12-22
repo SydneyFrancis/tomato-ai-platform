@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, Prompt, PromptVersion } from "../api";
+import { useSession } from "../session";
 
 export default function Prompts() {
+  const canWrite = useSession().can("write");
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({ prompt_id: "", name: "", template: "" });
@@ -53,7 +55,7 @@ export default function Prompts() {
     <div>
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-xl font-semibold">Prompt registry</h2>
-        <button onClick={() => setShowCreate(!showCreate)} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600">New prompt</button>
+        {canWrite && <button onClick={() => setShowCreate(!showCreate)} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600">New prompt</button>}
       </div>
       {err && <p className="text-red-600 mb-4">{err}</p>}
 
@@ -83,12 +85,12 @@ export default function Prompts() {
                 <button onClick={() => loadVersions(p.prompt_id)} className="text-sm text-gray-500 hover:underline">
                   {showVersions === p.prompt_id ? "Hide versions" : "Versions"}
                 </button>
-                <button
+                {canWrite && <button
                   onClick={() => { setEditing(editing === p.prompt_id ? null : p.prompt_id); setEditTpl(p.template); }}
                   className="text-sm text-tomato-600 hover:underline"
                 >
                   {editing === p.prompt_id ? "Cancel" : "New version"}
-                </button>
+                </button>}
               </div>
             </div>
 
@@ -112,7 +114,7 @@ export default function Prompts() {
                       </span>
                       <pre className="font-mono text-gray-500 mt-1 whitespace-pre-wrap">{v.template}</pre>
                     </div>
-                    {v.version !== p.active_version && (
+                    {canWrite && v.version !== p.active_version && (
                       <button onClick={() => promote(p.prompt_id, v.version)} className="px-2 py-1 bg-green-600 text-white rounded text-xs shrink-0">Promote</button>
                     )}
                   </div>

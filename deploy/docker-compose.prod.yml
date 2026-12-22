@@ -6,6 +6,9 @@ services:
   caddy:
     image: caddy:2-alpine
     network_mode: host
+    stop_grace_period: 40s  # stopped before the gateway; must outlast active streams
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -16,7 +19,10 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    # Redis has no password and decides who is an admin: this machine only.
+    # volatile-lru only evicts keys with an expiry (cache, rate counters), never
+    # teams, budgets or API keys: a missing team record would mean no limits.
+    command: ["redis-server", "--bind", "127.0.0.1", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "volatile-lru"]
     network_mode: host
     volumes:
       - redis-data:/data
@@ -60,9 +66,14 @@ services:
   platform:
     build: ../services/platform
     network_mode: host
+    # Only the portal's nginx may reach it. uvicorn trusts X-Forwarded-For from
+    # 127.0.0.1, which gives login throttling the visitor's real address.
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8001"]
     environment:
       TOMATO_REDIS_URL: redis://127.0.0.1:6379/0
-      TOMATO_ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
+      TOMATO_JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
+      TOMATO_PORTAL_ORIGIN: https://${DOMAIN}
+      TOMATO_GATEWAY_URL: http://127.0.0.1:8080
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       TOMATO_TEST_HOOKS: "0"
     depends_on:
@@ -73,6 +84,7 @@ services:
   gateway:
     build: ../services/gateway
     network_mode: host
+    stop_grace_period: 40s  # longer than the gateway's own 35s shutdown
     environment:
       LISTEN_ADDR: ":8080"
       REDIS_URL: redis://127.0.0.1:6379/0

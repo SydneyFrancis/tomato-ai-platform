@@ -1,24 +1,79 @@
 const BASE = import.meta.env.VITE_API_URL || "";
-const TOKEN = import.meta.env.VITE_ADMIN_TOKEN || "admin";
+export const SIGNED_OUT_EVENT = "tomato:signed-out";
+export const TENANT_CHANGED_EVENT = "tomato:tenant-changed";
+/** The tenant id that stands for all teams. */
+export const PLATFORM = 0;
+
+// The tenant this page is showing. Another tab can switch the shared session cookie to a different one.
+let shownTenant: number | null = null;
+export const setShownTenant = (tenantId: number | null) => { shownTenant = tenantId; };
 
 async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     ...opts,
+    // The session is an HttpOnly cookie, which the browser adds by itself.
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${TOKEN}`,
+      // Lets the server refuse a form that was filled in for another team.
+      ...(shownTenant === null ? {} : { "X-Tenant-Id": String(shownTenant) }),
       ...opts.headers,
     },
   });
   if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+    if (res.status === 412) window.dispatchEvent(new Event(TENANT_CHANGED_EVENT));
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    throw new Error(errorText(body.detail) || `${res.status} ${res.statusText}`);
   }
   return res.json();
 }
 
+/** The server sends a string, or a list of field errors for malformed input. */
+function errorText(detail: unknown): string {
+  if (Array.isArray(detail)) return detail.map((d) => `${d.loc?.at(-1) ?? "input"}: ${d.msg}`).join("; ");
+  return typeof detail === "string" ? detail : "";
+}
+
+export type Role = "viewer" | "member" | "owner";
+export type Permission = "read" | "write" | "delete" | "manage";
+export type Roles = Record<number, Role>;
+
+export interface User {
+  user_id: string;
+  email: string;
+  status: "invited" | "active" | "disabled";
+  is_root: boolean;
+  is_admin: boolean;
+  roles: Roles;
+  created_at: number;
+  last_login_at: number;
+}
+
+/** Teams are identified by number; the name is optional. */
+export const teamLabel = (tenantId: number, name = "") => {
+  if (tenantId === PLATFORM) return "All teams";
+  return name ? `${tenantId} - ${name}` : `Team ${tenantId}`;
+};
+
+export interface Profile extends User {
+  /** The one tenant this session is for. null when the user has no team yet. */
+  tenant_id: number | null;
+  /** Tenants the user can switch to. */
+  tenants: { tenant_id: number; name: string }[];
+  permissions: Record<number, Permission[]>;
+}
+
+export interface Member {
+  user_id: string;
+  email: string;
+  status: User["status"];
+  role: Role;
+}
+
 export interface Team {
-  team_id: string;
+  tenant_id: number;
+  /** Optional label. */
+  name: string;
   status: string;
   tok_limit: number;
   inr_limit_micro: number;
@@ -31,9 +86,11 @@ export interface Team {
 export interface ApiKey {
   key_id: string;
   api_key?: string;
-  team_id: string;
+  tenant_id: number;
   rpm: number;
   status?: string;
+  created_by?: string;
+  created_at?: number;
 }
 
 export interface Price {
@@ -154,7 +211,7 @@ export interface DashboardAnalytics {
 export interface TraceEvent {
   _id: string;
   request_id: string;
-  team_id: string;
+  tenant_id: number;
   provider: string;
   model: string;
   status: number;
@@ -165,7 +222,7 @@ export interface TraceEvent {
 }
 
 export interface Budget {
-  team_id: string;
+  tenant_id: number;
   tok_limit: number;
   tok_used: number;
   tok_remaining: number | null;
@@ -174,22 +231,45 @@ export interface Budget {
 }
 
 export const api = {
+  me: () => request<Profile>("/api/auth/me"),
+  login: (email: string, password: string) =>
+    request<Profile>("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  acceptLink: (token: string, password: string) =>
+    request<Profile>("/api/auth/accept", { method: "POST", body: JSON.stringify({ token, password }) }),
+  switchTenant: (tenantId: number) =>
+    request<Profile>("/api/auth/switch", { method: "POST", body: JSON.stringify({ tenant_id: tenantId }) }),
+  logout: () => request<{ status: string }>("/api/auth/logout", { method: "POST" }),
+
+  listUsers: () => request<User[]>("/api/users"),
+  inviteUser: (data: { email: string; is_admin: boolean; roles: Roles }) =>
+    request<{ user: User; link: string }>("/api/users", { method: "POST", body: JSON.stringify(data) }),
+  updateUser: (id: string, data: { is_admin?: boolean; status?: "active" | "disabled"; roles?: Roles }) =>
+    request<User>(`/api/users/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  newLink: (id: string) => request<{ link: string }>(`/api/users/${id}/link`, { method: "POST" }),
+  keysCreatedBy: (id: string) => request<ApiKey[]>(`/api/users/${id}/keys`),
+
+  listMembers: (tenantId: number) => request<Member[]>(`/api/teams/${tenantId}/members`),
+  setMember: (tenantId: number, email: string, role: Role) =>
+    request<Member>(`/api/teams/${tenantId}/members`, { method: "PUT", body: JSON.stringify({ email, role }) }),
+  removeMember: (tenantId: number, userId: string) =>
+    request<{ status: string }>(`/api/teams/${tenantId}/members/${userId}`, { method: "DELETE" }),
+
   listTeams: () => request<Team[]>("/api/teams"),
-  getTeam: (id: string) => request<Team>(`/api/teams/${id}`),
-  createTeam: (data: { team_id: string; tok_limit: number; inr_limit_micro: number }) =>
+  getTeam: (id: number) => request<Team>(`/api/teams/${id}`),
+  createTeam: (data: { name: string; tok_limit: number; inr_limit_micro: number }) =>
     request<Team>("/api/teams", { method: "POST", body: JSON.stringify(data) }),
-  updateTeam: (id: string, data: Partial<Team>) =>
+  updateTeam: (id: number, data: Partial<Team>) =>
     request<Team>(`/api/teams/${id}`, { method: "PUT", body: JSON.stringify(data) }),
 
-  listKeys: (teamId: string) => request<ApiKey[]>(`/api/teams/${teamId}/keys`),
-  issueKey: (teamId: string, rpm: number) =>
-    request<ApiKey>(`/api/teams/${teamId}/keys`, { method: "POST", body: JSON.stringify({ rpm }) }),
-  revokeKey: (teamId: string, keyId: string) =>
-    request<{ key_id: string; status: string }>(`/api/teams/${teamId}/keys/${keyId}`, { method: "DELETE" }),
+  listKeys: (tenantId: number) => request<ApiKey[]>(`/api/teams/${tenantId}/keys`),
+  issueKey: (tenantId: number, rpm: number) =>
+    request<ApiKey>(`/api/teams/${tenantId}/keys`, { method: "POST", body: JSON.stringify({ rpm }) }),
+  revokeKey: (tenantId: number, keyId: string) =>
+    request<{ key_id: string; status: string }>(`/api/teams/${tenantId}/keys/${keyId}`, { method: "DELETE" }),
 
-  getBudget: (teamId: string) => request<Budget>(`/api/teams/${teamId}/budget`),
-  resetBudget: (teamId: string) =>
-    request<{ team_id: string; tok_used: number; inr_used_micro: number }>(`/api/teams/${teamId}/budget/reset`, { method: "POST" }),
+  getBudget: (tenantId: number) => request<Budget>(`/api/teams/${tenantId}/budget`),
+  resetBudget: (tenantId: number) =>
+    request<{ tenant_id: number; tok_used: number; inr_used_micro: number }>(`/api/teams/${tenantId}/budget/reset`, { method: "POST" }),
 
   listPricing: () => request<Price[]>("/api/pricing"),
   setPricing: (model: string, data: { in_micro_per_1k: number; out_micro_per_1k: number }) =>
@@ -216,14 +296,14 @@ export const api = {
 
   listEvalRuns: () => request<EvalRun[]>("/api/eval-runs"),
   getEvalRun: (id: string) => request<EvalRun>(`/api/eval-runs/${id}`),
-  startEvalRun: (data: { prompt_id: string; dataset_id: string; versions: number[]; models: string[]; api_key: string; gateway_url?: string }) =>
+  startEvalRun: (data: { prompt_id: string; dataset_id: string; versions: number[]; models: string[]; api_key: string }) =>
     request<EvalRun>("/api/eval-runs", { method: "POST", body: JSON.stringify(data) }),
   evalRunSummary: (id: string) => request<{ run_id: string; status: string; summary: EvalSummaryRow[] }>(`/api/eval-runs/${id}/summary`),
 
   dashboardStats: () => request<DashboardStats>("/api/dashboard/stats"),
-  traces: (count = 50, teamId?: string) => {
+  traces: (count = 50, tenantId?: number) => {
     const params = new URLSearchParams({ count: String(count) });
-    if (teamId) params.set("team_id", teamId);
+    if (tenantId !== undefined) params.set("tenant_id", String(tenantId));
     return request<TraceEvent[]>(`/api/dashboard/traces?${params}`);
   },
   analytics: (window = 3600) =>

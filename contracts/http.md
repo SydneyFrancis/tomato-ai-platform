@@ -16,7 +16,9 @@ Errors always use the OpenAI shape:
 |---|---|---|---|
 | 400 | `invalid_request` | gateway | Body is not valid JSON, or `model` / `messages` missing |
 | 401 | `invalid_api_key` | gateway | Missing, unknown or revoked key |
+| 401 | `unauthorized` | ai-service | Internal token missing or wrong (gateway misconfigured) |
 | 403 | `team_disabled` | gateway | Team is disabled |
+| 404 | `not_found` | gateway | Unknown endpoint |
 | 413 | `request_too_large` | gateway | Body above the configured limit |
 | 429 | `rate_limit_rpm` | gateway | Per-key requests per minute exceeded; `Retry-After` set |
 | 429 | `budget_tokens` | gateway | Team token budget exhausted |
@@ -29,12 +31,11 @@ Errors always use the OpenAI shape:
 Response headers added by the gateway: `X-Request-Id`, `X-Tomato-Gateway-Ms`
 (time spent in the gateway before forwarding).
 
-The gateway always generates its own `X-Request-Id` (`req_` + 24 hex chars);
+The gateway always generates its own `X-Request-Id` (`req_` + 32 hex chars);
 client-supplied ids are not forwarded.
 
 Client headers passed through: `X-Tomato-Chaos`. When `TOMATO_TEST_HOOKS=1`,
-`X-Mock-Script` (JSON) is also forwarded so the mock provider or ai-service's
-mock adapter can play back a scripted response (see below). All other inbound
+`X-Mock-Script` (JSON) is also forwarded to the upstream (see below). All other inbound
 `X-Tomato-*` headers and `Authorization` are removed before forwarding.
 
 ## Internal: gateway to ai-service
@@ -45,9 +46,10 @@ for streams the gateway forces `stream_options.include_usage = true`.
 | Header | Value |
 |---|---|
 | `X-Tomato-Internal-Token` | Shared secret; ai-service rejects requests without it |
-| `X-Tomato-Team` | Team id resolved from the key |
+| `X-Tomato-Tenant` | Tenant number resolved from the key |
 | `X-Tomato-Key` | Key id (never the key itself) |
-| `X-Tomato-Reservation` | Reservation id (= request id) |
+| `X-Tomato-Budget-Remaining-Tokens` | Tokens left after the input estimate; omitted when the team has no token limit |
+| `X-Tomato-Routing-Policy` | Team policy: `default`, `cheapest`, `fastest` or `quality` |
 | `X-Request-Id` | Request id |
 | `X-Tomato-Chaos` | Passed through from the client |
 
@@ -66,6 +68,10 @@ usage-only chunk before it reaches the client.
 Env `TOMATO_TEST_HOOKS=1` enables the `X-Mock-Script` header. The gateway
 forwards it to the upstream; the mock provider reads it and returns a
 scripted response instead of the default deterministic reply.
+
+ai-service does not pass this header on to the mock provider, so scripts only
+take effect when the gateway's `AI_SERVICE_URL` points directly at the mock
+provider.
 
 `X-Mock-Script` is a JSON object (all fields optional):
 

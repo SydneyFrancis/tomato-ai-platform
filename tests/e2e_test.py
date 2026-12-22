@@ -19,16 +19,20 @@ Run against a live docker compose stack with TOMATO_TEST_HOOKS=1.
 import hashlib
 import json
 import os
+import secrets
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 
 import httpx
 import redis
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 GATEWAY = os.getenv("GATEWAY_URL", "http://localhost:8080")
 PLATFORM = os.getenv("PLATFORM_URL", "http://localhost:8001")
-ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "admin")
+E2E_ADMIN = "e2e-admin@tomato.example"
 
 PASSED = 0
 FAILED = 0
@@ -36,7 +40,21 @@ ERRORS: list[str] = []
 
 r = redis.from_url(os.getenv("REDIS_URL", "redis://localhost:16379/0"), decode_responses=True)
 
-admin = {"Authorization": f"Bearer {ADMIN_TOKEN}", "Content-Type": "application/json"}
+
+def sign_in_as_admin() -> dict:
+    """Create (or reuse) the test admin on the server and return its session headers."""
+    out = subprocess.run(
+        ["docker", "compose", "exec", "-T", "platform", "python", "-m", "app.create_admin", E2E_ADMIN],
+        cwd=REPO_ROOT, check=True, capture_output=True, text=True,
+    ).stdout
+    token = out.split("#token=")[1].strip()
+    resp = httpx.post(f"{PLATFORM}/api/auth/accept", json={"token": token, "password": secrets.token_urlsafe(24)})
+    resp.raise_for_status()
+    cookie = resp.headers["set-cookie"].split(";")[0]
+    return {"Cookie": cookie, "Content-Type": "application/json"}
+
+
+admin = sign_in_as_admin()
 
 
 def test(name: str):
@@ -60,16 +78,16 @@ def test(name: str):
     return decorator
 
 
-def setup_team(team_id: str, tok_limit: int = 1_000_000, inr_limit_micro: int = 500_000_000, rpm: int = 120):
-    """Create a team via platform admin API and return its API key."""
+def setup_team(name: str, tok_limit: int = 1_000_000, inr_limit_micro: int = 500_000_000, rpm: int = 120):
+    """Create a team via the platform admin API and return (its number, its API key)."""
     resp = httpx.post(f"{PLATFORM}/api/teams", json={
-        "team_id": team_id, "tok_limit": tok_limit, "inr_limit_micro": inr_limit_micro,
+        "name": name, "tok_limit": tok_limit, "inr_limit_micro": inr_limit_micro,
     }, headers=admin)
-    if resp.status_code != 200:
-        pass
-    resp2 = httpx.post(f"{PLATFORM}/api/teams/{team_id}/keys", json={"rpm": rpm}, headers=admin)
+    assert resp.status_code == 200, f"create team failed: {resp.text}"
+    tenant_id = resp.json()["tenant_id"]
+    resp2 = httpx.post(f"{PLATFORM}/api/teams/{tenant_id}/keys", json={"rpm": rpm}, headers=admin)
     assert resp2.status_code == 200, f"issue_key failed: {resp2.text}"
-    return resp2.json()["api_key"]
+    return tenant_id, resp2.json()["api_key"]
 
 
 def chat(api_key: str, messages=None, model="mock", stream=False, extra_headers=None, **kwargs):
@@ -115,7 +133,7 @@ def chat_stream_collect(api_key: str, messages=None, model="mock", extra_headers
 
 print("\n=== M1: Gateway + SSE streaming ===")
 
-E2E_KEY = setup_team(f"team_e2e_{int(time.time())}")
+_, E2E_KEY = setup_team(f"team_e2e_{int(time.time())}")
 
 
 @test("M1.1 Non-streaming chat completion")
@@ -252,8 +270,7 @@ print("\n=== M3: Per-team budgets ===")
 
 @test("M3.1 Token budget enforcement")
 def _():
-    team_id = f"team_e2e_{int(time.time())}_tok"
-    key = setup_team(team_id, tok_limit=25, rpm=1000)
+    tenant_id, key = setup_team(f"team_e2e_{int(time.time())}_tok", tok_limit=25, rpm=1000)
     resp1 = chat(key, messages=[{"role": "user", "content": f"b{time.time()}"}])
     assert resp1.status_code == 200, f"first request should pass: {resp1.text}"
     time.sleep(2)
@@ -267,8 +284,7 @@ _()
 
 @test("M3.2 RPM rate limit enforcement")
 def _():
-    team_id = f"team_e2e_{int(time.time())}_rpm"
-    key = setup_team(team_id, tok_limit=1_000_000, rpm=2)
+    tenant_id, key = setup_team(f"team_e2e_{int(time.time())}_rpm", tok_limit=1_000_000, rpm=2)
     chat(key)
     chat(key)
     resp = chat(key)
@@ -282,9 +298,8 @@ _()
 
 @test("M3.3 INR budget enforcement")
 def _():
-    team_id = f"team_e2e_{int(time.time())}_inr"
-    key = setup_team(team_id, tok_limit=1_000_000)
-    r.hset(f"team:{team_id}", "inr_limit_micro", "1")
+    tenant_id, key = setup_team(f"team_e2e_{int(time.time())}_inr", tok_limit=1_000_000)
+    r.hset(f"tenant:{tenant_id}", "inr_limit_micro", "1")
     r.hset("price:mock", mapping={"in_micro_per_1k": "1000", "out_micro_per_1k": "1000"})
     resp1 = chat(key, messages=[{"role": "user", "content": f"inr-test-{time.time()}"}])
     assert resp1.status_code == 200
@@ -299,15 +314,14 @@ _()
 
 @test("M3.4 Budget settlement is accurate")
 def _():
-    team_id = f"team_e2e_{int(time.time())}_settle"
-    key = setup_team(team_id, tok_limit=1_000_000)
-    before = int(r.hget(f"bud:{team_id}", "tok_used") or 0)
+    tenant_id, key = setup_team(f"team_e2e_{int(time.time())}_settle", tok_limit=1_000_000)
+    before = int(r.hget(f"bud:{tenant_id}", "tok_used") or 0)
     resp = chat(key, messages=[{"role": "user", "content": f"settle-test-{time.time()}"}])
     assert resp.status_code == 200
     usage = resp.json()["usage"]
     expected = usage["prompt_tokens"] + usage["completion_tokens"]
     time.sleep(1.5)
-    after = int(r.hget(f"bud:{team_id}", "tok_used") or 0)
+    after = int(r.hget(f"bud:{tenant_id}", "tok_used") or 0)
     assert after - before == expected, f"expected tok_used to increase by {expected}, got {after - before}"
 
 
@@ -316,11 +330,10 @@ _()
 
 @test("M3.5 Budget reset via platform API")
 def _():
-    team_id = f"team_e2e_{int(time.time())}_reset"
-    key = setup_team(team_id, tok_limit=1_000_000)
+    tenant_id, key = setup_team(f"team_e2e_{int(time.time())}_reset", tok_limit=1_000_000)
     chat(key)
     time.sleep(0.3)
-    resp = httpx.post(f"{PLATFORM}/api/teams/{team_id}/budget/reset", headers=admin)
+    resp = httpx.post(f"{PLATFORM}/api/teams/{tenant_id}/budget/reset", headers=admin)
     assert resp.status_code == 200
     assert resp.json()["tok_used"] == 0
 
@@ -330,9 +343,8 @@ _()
 
 @test("M3.6 Disabled team returns 403")
 def _():
-    team_id = f"team_e2e_{int(time.time())}_dis"
-    key = setup_team(team_id)
-    httpx.put(f"{PLATFORM}/api/teams/{team_id}", json={"status": "disabled"}, headers=admin)
+    tenant_id, key = setup_team(f"team_e2e_{int(time.time())}_dis")
+    httpx.put(f"{PLATFORM}/api/teams/{tenant_id}", json={"status": "disabled"}, headers=admin)
     resp = chat(key)
     assert resp.status_code == 403, f"expected 403, got {resp.status_code}"
     assert resp.json()["error"]["code"] == "team_disabled"
@@ -394,16 +406,15 @@ _()
 
 @test("M4.4 Cache hit does NOT charge budget")
 def _():
-    team_id = f"team_e2e_{int(time.time())}_cache_bud"
-    key = setup_team(team_id, tok_limit=1_000_000)
+    tenant_id, key = setup_team(f"team_e2e_{int(time.time())}_cache_bud", tok_limit=1_000_000)
     unique = f"cache-budget-{time.time()}"
     chat(key, messages=[{"role": "user", "content": unique}])
     time.sleep(0.5)
-    before = int(r.hget(f"bud:{team_id}", "tok_used") or 0)
+    before = int(r.hget(f"bud:{tenant_id}", "tok_used") or 0)
     resp = chat(key, messages=[{"role": "user", "content": unique}])
     assert resp.headers.get("X-Tomato-Cache") == "hit"
     time.sleep(0.5)
-    after = int(r.hget(f"bud:{team_id}", "tok_used") or 0)
+    after = int(r.hget(f"bud:{tenant_id}", "tok_used") or 0)
     assert after == before, f"cache hit should not charge budget, but tok_used went from {before} to {after}"
 
 
@@ -494,7 +505,7 @@ _()
 
 @test("M6.3 Eval: POST /api/eval/team creates team and key")
 def _():
-    resp = httpx.post(f"{PLATFORM}/api/eval/team", json={"team_id": f"eval_{int(time.time())}"})
+    resp = httpx.post(f"{PLATFORM}/api/eval/team", json={"name": f"eval_{int(time.time())}"})
     assert resp.status_code == 200
     body = resp.json()
     assert "team" in body and "key" in body
@@ -526,8 +537,8 @@ print("\n=== M7: Traces + dashboard ===")
 
 @test("M7.1 Trace events appear in Redis stream")
 def _():
-    stream_len = r.xlen("trace.events")
-    assert stream_len > 0, "trace.events stream is empty"
+    streams = list(r.scan_iter(match="trace.events:*"))
+    assert any(r.xlen(s) for s in streams), "no tenant has trace events"
 
 
 _()
@@ -552,7 +563,7 @@ def _():
     body = resp.json()
     assert len(body) > 0
     assert "request_id" in body[0]
-    assert "team_id" in body[0]
+    assert "tenant_id" in body[0]
     assert "latency_ms" in body[0]
 
 
@@ -561,16 +572,15 @@ _()
 
 @test("M7.4 Traces filterable by team")
 def _():
-    team_id = f"team_e2e_{int(time.time())}_trace"
-    key = setup_team(team_id)
+    tenant_id, key = setup_team(f"team_e2e_{int(time.time())}_trace")
     chat(key, messages=[{"role": "user", "content": f"trace-test-{time.time()}"}])
     time.sleep(1.5)
-    resp = httpx.get(f"{PLATFORM}/api/dashboard/traces?count=10&team_id={team_id}", headers=admin)
+    resp = httpx.get(f"{PLATFORM}/api/dashboard/traces?count=10&tenant_id={tenant_id}", headers=admin)
     assert resp.status_code == 200
     body = resp.json()
     assert len(body) >= 1, "expected at least 1 trace for this team"
     for ev in body:
-        assert ev["team_id"] == team_id, f"trace has wrong team_id: {ev['team_id']}"
+        assert ev["tenant_id"] == tenant_id, f"trace has wrong tenant_id: {ev['tenant_id']}"
 
 
 _()
@@ -585,12 +595,12 @@ print("\n=== Platform: team + key management ===")
 
 @test("Platform: Create team and issue key")
 def _():
-    tid = f"team_mgmt_{int(time.time())}"
     resp = httpx.post(f"{PLATFORM}/api/teams", json={
-        "team_id": tid, "tok_limit": 500000, "inr_limit_micro": 100000000,
+        "name": "mgmt", "tok_limit": 500000, "inr_limit_micro": 100000000,
     }, headers=admin)
     assert resp.status_code == 200
-    assert resp.json()["team_id"] == tid
+    tid = resp.json()["tenant_id"]
+    assert isinstance(tid, int) and tid > 0
 
     resp2 = httpx.post(f"{PLATFORM}/api/teams/{tid}/keys", json={"rpm": 100}, headers=admin)
     assert resp2.status_code == 200
@@ -602,8 +612,7 @@ _()
 
 @test("Platform: Revoke key blocks access")
 def _():
-    tid = f"team_revoke_{int(time.time())}"
-    key = setup_team(tid)
+    _, key = setup_team(f"team_revoke_{int(time.time())}")
     resp1 = chat(key, messages=[{"role": "user", "content": f"revoke-pre-{time.time()}"}])
     assert resp1.status_code == 200
 
@@ -641,8 +650,7 @@ print("\n=== G2: Load test (50 concurrent streams) ===")
 
 @test("G2.1 50 concurrent non-streaming requests succeed")
 def _():
-    team_id = f"team_load_{int(time.time())}"
-    key = setup_team(team_id, tok_limit=10_000_000, rpm=10000)
+    tenant_id, key = setup_team(f"team_load_{int(time.time())}", tok_limit=10_000_000, rpm=10000)
 
     def do_request(_):
         resp = chat(key)
@@ -670,8 +678,7 @@ _()
 
 @test("G2.2 50 concurrent streaming requests succeed")
 def _():
-    team_id = f"team_loads_{int(time.time())}"
-    key = setup_team(team_id, tok_limit=10_000_000, rpm=10000)
+    tenant_id, key = setup_team(f"team_loads_{int(time.time())}", tok_limit=10_000_000, rpm=10000)
 
     def do_stream(_):
         t0 = time.monotonic()
@@ -708,20 +715,19 @@ print("\n=== M8: Refund agent ===")
 
 @test("M8.1 Refund scan credits back failed requests")
 def _():
-    team_id = f"team_refund_{int(time.time())}"
-    key = setup_team(team_id, tok_limit=1_000_000)
+    tenant_id, key = setup_team(f"team_refund_{int(time.time())}", tok_limit=1_000_000)
     msg = f"refund-chaos-{time.time()}"
     resp = chat(key, messages=[{"role": "user", "content": msg}],
                 extra_headers={"X-Tomato-Chaos": "fail-provider=mock"})
     assert resp.status_code == 502, f"chaos should fail: {resp.status_code}"
     time.sleep(1.5)
-    tok_before = int(r.hget(f"bud:{team_id}", "tok_used") or 0)
+    tok_before = int(r.hget(f"bud:{tenant_id}", "tok_used") or 0)
     scan = httpx.post(f"{PLATFORM}/api/refunds/scan?count=500", headers=admin)
     assert scan.status_code == 200, f"scan failed: {scan.text}"
     scan_data = scan.json()
-    team_refunds = [rf for rf in scan_data["refunds"] if rf["team_id"] == team_id]
+    team_refunds = [rf for rf in scan_data["refunds"] if rf["tenant_id"] == tenant_id]
     if team_refunds:
-        tok_after = int(r.hget(f"bud:{team_id}", "tok_used") or 0)
+        tok_after = int(r.hget(f"bud:{tenant_id}", "tok_used") or 0)
         assert tok_after <= tok_before, f"tok_used should not increase after refund: {tok_before} -> {tok_after}"
 
 
@@ -730,20 +736,19 @@ _()
 
 @test("M8.2 Manual refund credits team budget")
 def _():
-    team_id = f"team_manual_refund_{int(time.time())}"
-    key = setup_team(team_id, tok_limit=1_000_000)
+    tenant_id, key = setup_team(f"team_manual_refund_{int(time.time())}", tok_limit=1_000_000)
     resp = chat(key, messages=[{"role": "user", "content": f"manual-ref-{time.time()}"}])
     assert resp.status_code == 200
     time.sleep(1.5)
-    tok_before = int(r.hget(f"bud:{team_id}", "tok_used") or 0)
+    tok_before = int(r.hget(f"bud:{tenant_id}", "tok_used") or 0)
     assert tok_before > 0, f"tok_used should be > 0 after request, got {tok_before}"
-    refund_resp = httpx.post(f"{PLATFORM}/api/refunds/{team_id}",
+    refund_resp = httpx.post(f"{PLATFORM}/api/refunds/{tenant_id}",
                              json={"tokens": tok_before, "reason": "test_refund"},
                              headers=admin)
     assert refund_resp.status_code == 200, f"manual refund failed: {refund_resp.text}"
     refund_data = refund_resp.json()
     assert refund_data["tokens_refunded"] == tok_before
-    tok_after = int(r.hget(f"bud:{team_id}", "tok_used") or 0)
+    tok_after = int(r.hget(f"bud:{tenant_id}", "tok_used") or 0)
     assert tok_after == 0, f"tok_used should be 0 after full refund, got {tok_after}"
 
 
@@ -758,7 +763,7 @@ def _():
     assert isinstance(refunds, list)
     assert len(refunds) >= 1, "refund log should have at least one entry from prior tests"
     entry = refunds[0]
-    assert "team_id" in entry
+    assert "tenant_id" in entry
     assert "tokens_refunded" in entry
     assert "reason" in entry
 
@@ -768,18 +773,17 @@ _()
 
 @test("M8.4 Refund log filterable by team")
 def _():
-    team_id = f"team_reflog_{int(time.time())}"
-    key = setup_team(team_id, tok_limit=1_000_000)
+    tenant_id, key = setup_team(f"team_reflog_{int(time.time())}", tok_limit=1_000_000)
     resp = chat(key, messages=[{"role": "user", "content": f"reflog-{time.time()}"}])
     assert resp.status_code == 200
     time.sleep(1.5)
-    httpx.post(f"{PLATFORM}/api/refunds/{team_id}",
+    httpx.post(f"{PLATFORM}/api/refunds/{tenant_id}",
                json={"tokens": 5, "reason": "filter_test"}, headers=admin)
-    log_resp = httpx.get(f"{PLATFORM}/api/refunds/{team_id}", headers=admin)
+    log_resp = httpx.get(f"{PLATFORM}/api/refunds/{tenant_id}", headers=admin)
     assert log_resp.status_code == 200
     entries = log_resp.json()
     assert len(entries) >= 1, "should have at least one refund for this team"
-    assert all(e["team_id"] == team_id for e in entries), "all entries should be for the requested team"
+    assert all(e["tenant_id"] == tenant_id for e in entries), "all entries should be for the requested team"
 
 
 _()

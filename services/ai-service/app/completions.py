@@ -24,6 +24,7 @@ import asyncio
 
 from . import guardrails, trace
 from .cache import SemanticCache
+from .config import PLATFORM_TENANT
 from .json_validator import build_repair_messages, validate_json_output
 from .routing import Router
 from .schemas import build_provider_body, parse_chat_request
@@ -42,7 +43,7 @@ async def handle_completions(
     guardrails_enabled: bool,
 ) -> JSONResponse | StreamingResponse:
     request_id = request.headers.get("X-Request-Id", "")
-    team_id = request.headers.get("X-Tomato-Team", "")
+    tenant_id = int(request.headers.get("X-Tomato-Tenant", PLATFORM_TENANT))
     chaos = request.headers.get("X-Tomato-Chaos", "")
     routing_policy = request.headers.get("X-Tomato-Routing-Policy", "default")
     budget_str = request.headers.get("X-Tomato-Budget-Remaining-Tokens", "")
@@ -55,13 +56,14 @@ async def handle_completions(
     req["model"] = router.resolve_model(req["model"])
 
     if guardrails_enabled:
-        blocked = guardrails.check_blocked(req["messages"])
+        team_topics = await _get_blocked_topics(redis_conn, tenant_id)
+        blocked = guardrails.check_blocked(req["messages"], team_topics)
         if blocked:
             return _error(400, "blocked_topic", "Request blocked by content policy.")
         req["messages"] = guardrails.redact_messages(req["messages"])
 
     if cache and not req["stream"]:
-        cached = await cache.get(req["model"], req["messages"], team_id)
+        cached = await cache.get(req["model"], req["messages"], tenant_id)
         if cached:
             log.info("cache hit for %s", request_id)
             return JSONResponse(cached, headers={HEADER_CACHE: "hit", HEADER_PROVIDER: "cache"})
@@ -73,10 +75,10 @@ async def handle_completions(
 
     if req["stream"]:
         return await _stream_response(
-            candidates, provider_body, router, request_id, team_id, redis_conn
+            candidates, provider_body, router, request_id, tenant_id, redis_conn
         )
     return await _json_response(
-        candidates, provider_body, router, cache, req, request_id, team_id,
+        candidates, provider_body, router, cache, req, request_id, tenant_id,
         redis_conn, guardrails_enabled,
     )
 
@@ -88,7 +90,7 @@ async def _json_response(
     cache: SemanticCache | None,
     req: dict,
     request_id: str,
-    team_id: str,
+    tenant_id: int,
     redis_conn: Any,
     guardrails_enabled: bool,
 ) -> JSONResponse:
@@ -128,10 +130,10 @@ async def _json_response(
                             log.warning("repair retry failed for %s: %s", request_id, exc)
 
             if cache:
-                asyncio.ensure_future(cache.put(req["model"], req["messages"], result, team_id))
+                asyncio.ensure_future(cache.put(req["model"], req["messages"], result, tenant_id))
 
             trace.emit_bg(redis_conn, {
-                "request_id": request_id, "team_id": team_id,
+                "request_id": request_id, "tenant_id": tenant_id,
                 "provider": name, "model": result.get("model", req["model"]),
                 "status": 200, "latency_ms": elapsed,
                 "prompt_tokens": _usage(result, "prompt_tokens"),
@@ -153,7 +155,7 @@ async def _stream_response(
     provider_body: dict,
     router: Router,
     request_id: str,
-    team_id: str,
+    tenant_id: int,
     redis_conn: Any,
 ) -> StreamingResponse:
     last_err = None
@@ -198,6 +200,17 @@ def _redact_response(result: dict) -> None:
         content = msg.get("content")
         if isinstance(content, str):
             msg["content"] = guardrails.redact_pii(content)
+
+
+async def _get_blocked_topics(redis_conn: Any, tenant_id: int) -> list[str] | None:
+    if not redis_conn or tenant_id == PLATFORM_TENANT:
+        return None
+    try:
+        import json
+        raw = await redis_conn.hget(f"tenant:{tenant_id}", "blocked_topics")
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
 
 
 def _parse_chaos(header: str) -> str | None:

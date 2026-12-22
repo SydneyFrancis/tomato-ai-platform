@@ -21,7 +21,7 @@
 │                   GATEWAY (Go :8080)                     │
 │                                                          │
 │  1. Extract Bearer token                                 │
-│  2. Redis lookup: apikey:{sha256(key)} -> team_id        │
+│  2. Redis lookup: apikey:{sha256(key)} -> tenant_id        │
 │  3. Lua admit.lua (atomic):                              │
 │     - Team status check (enabled/disabled)               │
 │     - RPM rate limit (INCR + EXPIRE per key)             │
@@ -32,7 +32,7 @@
 │  7. Emit trace event to Redis stream                     │
 └─────────────────────┬───────────────────────────────────┘
                       │
-         X-Tomato-Team-Id: <team>
+         X-Tomato-Tenant: <number>
          X-Tomato-Request-Id: <uuid>
          X-Tomato-Budget-Remaining-Tokens: <n>
          X-Tomato-Chaos: fail-provider=<name>  (passthrough)
@@ -79,26 +79,26 @@ ChatCompletions()
   ├── estimateInputTokens(raw) -> len(raw)/4
   ├── limiter.Admit(token, model, estimate)
   │     └── admit.lua (atomic Redis)
-  │           ├── HGETALL apikey:{sha256(token)} -> team_id, status
+  │           ├── HGETALL apikey:{sha256(token)} -> tenant_id, status
   │           ├── team status != "enabled" -> reject 403
-  │           ├── INCR rpm:{key_hash}:{minute} + EXPIRE 60s
+  │           ├── INCR rl:{tenant_id}:{key_id}:{minute} + EXPIRE 60s
   │           │     └── count > rpm_limit -> reject 429
-  │           └── HGET bud:{team_id} tok_used
+  │           └── HGET bud:{tenant_id} tok_used
   │                 └── tok_used + estimate > tok_limit -> reject 429
   ├── buildUpstreamRequest(raw, headers)
   │     └── POST http://ai-service:8000/v1/chat/completions
-  │           + X-Tomato-Team-Id, X-Tomato-Request-Id, etc.
+  │           + X-Tomato-Tenant, X-Tomato-Request-Id, etc.
   ├── relay(upstreamResp, clientWriter)
   │     ├── stream: SSE Copy() line by line, parse usage from [DONE]-1
   │     └── json: io.Copy, parse usage from body
-  ├── async go limiter.Settle(team_id, model, usage)
+  ├── async go limiter.Settle(tenant_id, model, usage)
   │     └── settle.lua (atomic Redis)
   │           ├── HGET price:{model} -> in_micro_per_1k, out_micro_per_1k
   │           ├── cost = prompt*in_rate + completion*out_rate
-  │           ├── HINCRBY bud:{team_id} tok_used (prompt+completion)
-  │           └── HINCRBY bud:{team_id} inr_used_micro cost
+  │           ├── HINCRBY bud:{tenant_id} tok_used (prompt+completion)
+  │           └── HINCRBY bud:{tenant_id} inr_used_micro cost
   └── async go traceSink.Emit(traceEvent)
-        └── XADD trace.events * data {json}
+        └── XADD trace.events:{tenant_id} * data {json}
 ```
 
 ### Key Design Decisions
@@ -175,32 +175,21 @@ Fallback order: [primary, ...remaining providers]
 
 ## Redis Keyspace
 
-```
-apikey:{sha256(key)}     HASH  team_id, status, rpm, created_at
-team:{team_id}           HASH  name, status, tok_limit, inr_limit_micro, ...
-bud:{team_id}            HASH  tok_used, inr_used_micro
-rpm:{key_hash}:{minute}  STRING  request count (TTL 60s)
-price:{model}            HASH  in_micro_per_1k, out_micro_per_1k
-cache:{sha256}           STRING  cached response JSON (TTL 300s)
-prompt:{id}              HASH  name, template, version, ...
-trace.events             STREAM  request traces (team, model, status, latency, tokens)
-refund:processed         SET    trace entry IDs already refunded
-refund:log               LIST   refund records (JSON)
-```
+See `contracts/redis-keyspace.md` for every key, its fields, and which service writes and reads it.
 
 ## Platform Service
 
 ### Refund Agent (M8)
 
-Scans `trace.events` for failed requests (status 500, 502) and credits the team's budget back:
+Scans each team's `trace.events:{tenant_id}` for failed requests (status 500, 502) and credits the team's budget back:
 
 1. `POST /api/refunds/scan` reads recent trace events
 2. Filters for refundable statuses (500, 502 = provider errors)
-3. For each: decrements `bud:{team_id}.tok_used` by the settled tokens
-4. Tracks processed events in `refund:processed` set (idempotent)
-5. Logs every refund to `refund:log` list
+3. For each: decrements `bud:{tenant_id}.tok_used` by the settled tokens
+4. Tracks processed events in `refund.processed:{tenant_id}` set (idempotent)
+5. Logs every refund to `refund.log:{tenant_id}` list
 
-Manual refunds via `POST /api/refunds/{team_id}` for cases the auto-scan doesn't cover.
+Manual refunds via `POST /api/refunds/{tenant_id}` for cases the auto-scan doesn't cover.
 
 ### Eval Hooks
 
@@ -208,6 +197,16 @@ When `TOMATO_TEST_HOOKS=1`:
 
 - `POST /api/eval/team` - creates a team and issues an API key in one call (for automated testing)
 - `GET /api/eval/providers` - lists available providers and their status
+
+## Portal access
+
+People sign in to the portal; applications use API keys. The two never mix: a session does not work on `/v1/*` and an API key does not work on `/api/*`.
+
+- **Multi-tenancy:** a team is a tenant, identified by a unique number. `tenants` maps each number to an optional name, the only place a name is stored. Every table with tenant data carries the number in its Redis name, `{table}:{tenant_id}[:{id}]`. Users hold a role per team (`viewer`, `member`, `owner`), mapped to read, write, delete and manage in `services/platform/app/roles.py`. A team you have no role on returns 404.
+- **Session:** an HS256 JWT with the user id, one signed `tenant_id` and a session version, in an `HttpOnly`, `SameSite=Strict` cookie for 8 hours. Editing `tenant_id` breaks the signature (401). Working in another team needs a new token from `POST /api/auth/switch`, which checks membership. Roles are read from Redis on every request, so removing access works at once.
+- **Root:** the server owner. Claimed once with a command on the server, has all access, and cannot be changed or transferred through the portal.
+- **Joining:** admins invite by one-time link. Owners give roles on their own team to existing users; they cannot create accounts, because whoever creates one holds its password link.
+- **Enforcement:** `services/platform/tests/test_access.py` lists every route with the access it needs and fails if a new route is missing.
 
 ## Admin UI
 
@@ -218,6 +217,7 @@ React 18 + TypeScript + Tailwind CSS single-page application.
 | Dashboard | Request count, active teams, cache hit rate, error rate, recent traces |
 | Teams | List teams, create team, enable/disable |
 | Team Detail | Budget usage (progress bar), API key management (issue/revoke), budget reset |
+| Users | Invite, change roles, password links, disable (admins only) |
 | Pricing | Per-model pricing (INR/1K tokens), set input/output rates |
 | Prompts | Create, list, edit with automatic version incrementing |
 

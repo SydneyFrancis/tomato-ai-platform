@@ -8,28 +8,29 @@ from typing import Any
 
 import redis.asyncio as aioredis
 
+from .tables import PLATFORM, TENANT_SEQUENCE, TENANTS, is_tenant_id, table
+
+# Not tenant-owned: the gateway knows only the key, and learns the tenant from this record.
 KEY_PREFIX = "apikey:"
-TEAM_PREFIX = "team:"
-BUDGET_PREFIX = "bud:"
+# Not tenant-owned: one price list for the platform.
 PRICE_PREFIX = "price:"
-PROMPT_PREFIX = "prompt:"
-TEAM_KEYS_PREFIX = "team_keys:"
-KEYMAP_PREFIX = "keymap:"
-DATASET_PREFIX = "dataset:"
-EVAL_RUN_PREFIX = "eval_run:"
-TEAMS_INDEX = "teams"
-PROMPTS_INDEX = "prompts"
-DATASETS_INDEX = "datasets"
-EVAL_RUNS_INDEX = "eval_runs"
-TRACE_STREAM = "trace.events"
+
+# KEYS tenants, tenant_sequence. ARGV name, then hash fields. One step, so a number is never given twice.
+CREATE_TENANT = """
+local tenant_id = redis.call('INCR', KEYS[2])
+redis.call('HSET', KEYS[1], tenant_id, ARGV[1])
+redis.call('HSET', 'tenant:' .. tenant_id, 'tenant_id', tenant_id, unpack(ARGV, 2))
+redis.call('HSET', 'bud:' .. tenant_id, 'tok_used', 0, 'inr_used_micro', 0)
+return tenant_id
+"""
 
 
 def hash_key(api_key: str) -> str:
     return hashlib.sha256(api_key.encode()).hexdigest()
 
 
-def generate_api_key(team_id: str) -> str:
-    return f"sk-{team_id}-{secrets.token_hex(16)}"
+def generate_api_key(tenant_id: int) -> str:
+    return f"sk-{tenant_id}-{secrets.token_hex(16)}"
 
 
 class Store:
@@ -37,28 +38,30 @@ class Store:
         self.r = redis
 
     async def create_team(
-        self, team_id: str, tok_limit: int = 0, inr_limit_micro: int = 0,
+        self, name: str = "", tok_limit: int = 0, inr_limit_micro: int = 0,
         routing_policy: str = "default",
     ) -> dict:
-        key = TEAM_PREFIX + team_id
-        await self.r.hset(key, mapping={
-            "status": "active",
-            "tok_limit": str(tok_limit),
-            "inr_limit_micro": str(inr_limit_micro),
-            "routing_policy": routing_policy,
-            "created_at": str(int(time.time())),
-        })
-        await self.r.sadd(TEAMS_INDEX, team_id)
-        await self.r.hset(BUDGET_PREFIX + team_id, mapping={"tok_used": "0", "inr_used_micro": "0"})
-        return await self.get_team(team_id)
+        """Register a team under the next tenant number."""
+        tenant_id = await self.r.eval(
+            CREATE_TENANT, 2, TENANTS, TENANT_SEQUENCE, name,
+            "status", "active",
+            "tok_limit", str(tok_limit),
+            "inr_limit_micro", str(inr_limit_micro),
+            "routing_policy", routing_policy,
+            "created_at", str(int(time.time())),
+        )
+        return await self.get_team(tenant_id)
 
-    async def get_team(self, team_id: str) -> dict | None:
-        data = await self.r.hgetall(TEAM_PREFIX + team_id)
+    async def get_team(self, tenant_id: int) -> dict | None:
+        if tenant_id == PLATFORM or not is_tenant_id(tenant_id):
+            return None
+        data = await self.r.hgetall(table("tenant", tenant_id))
         if not data:
             return None
-        budget = await self.r.hgetall(BUDGET_PREFIX + team_id)
+        budget = await self.r.hgetall(table("bud", tenant_id))
         return {
-            "team_id": team_id,
+            "tenant_id": tenant_id,
+            "name": await self.r.hget(TENANTS, str(tenant_id)) or "",
             "status": data.get("status", "active"),
             "tok_limit": int(data.get("tok_limit", 0)),
             "inr_limit_micro": int(data.get("inr_limit_micro", 0)),
@@ -69,61 +72,70 @@ class Store:
         }
 
     async def list_teams(self) -> list[dict]:
-        team_ids = await self.r.smembers(TEAMS_INDEX)
-        teams = []
-        for tid in sorted(team_ids):
-            t = await self.get_team(tid)
-            if t:
-                teams.append(t)
-        return teams
+        tenant_ids = sorted(map(int, await self.r.hkeys(TENANTS)))
+        return [t for tenant_id in tenant_ids if (t := await self.get_team(tenant_id))]
 
-    async def update_team(self, team_id: str, **fields) -> dict | None:
-        key = TEAM_PREFIX + team_id
+    async def update_team(self, tenant_id: int, **fields) -> dict | None:
+        key = table("tenant", tenant_id)
         if not await self.r.exists(key):
             return None
         allowed = {"status", "tok_limit", "inr_limit_micro", "routing_policy"}
         mapping = {k: str(v) for k, v in fields.items() if k in allowed}
         if mapping:
             await self.r.hset(key, mapping=mapping)
-        return await self.get_team(team_id)
+        return await self.get_team(tenant_id)
 
-    async def reset_budget(self, team_id: str) -> dict:
-        await self.r.hset(BUDGET_PREFIX + team_id, mapping={"tok_used": "0", "inr_used_micro": "0"})
-        return {"team_id": team_id, "tok_used": 0, "inr_used_micro": 0}
+    async def set_blocked_topics(self, tenant_id: int, topics: list[str]) -> None:
+        key = table("tenant", tenant_id)
+        await self.r.hset(key, "blocked_topics", json.dumps(topics))
 
-    async def issue_key(self, team_id: str, rpm: int = 60) -> dict:
-        api_key = generate_api_key(team_id)
+    async def get_blocked_topics(self, tenant_id: int) -> list[str]:
+        raw = await self.r.hget(table("tenant", tenant_id), "blocked_topics")
+        return json.loads(raw) if raw else []
+
+    async def reset_budget(self, tenant_id: int) -> dict:
+        await self.r.hset(table("bud", tenant_id), mapping={"tok_used": "0", "inr_used_micro": "0"})
+        return {"tenant_id": tenant_id, "tok_used": 0, "inr_used_micro": 0}
+
+    async def issue_key(self, tenant_id: int, rpm: int = 60, created_by: str = "") -> dict:
+        api_key = generate_api_key(tenant_id)
         key_id = f"key_{secrets.token_hex(8)}"
         hashed = hash_key(api_key)
-        await self.r.hset(KEY_PREFIX + hashed, mapping={
-            "key_id": key_id,
-            "team_id": team_id,
-            "rpm": str(rpm),
-            "status": "active",
-        })
-        await self.r.sadd(TEAM_KEYS_PREFIX + team_id, key_id)
-        await self.r.set(KEYMAP_PREFIX + key_id, hashed)
-        return {"key_id": key_id, "api_key": api_key, "team_id": team_id, "rpm": rpm}
+        async with self.r.pipeline(transaction=True) as pipe:
+            pipe.hset(KEY_PREFIX + hashed, mapping={
+                "key_id": key_id,
+                "tenant_id": str(tenant_id),
+                "rpm": str(rpm),
+                "status": "active",
+                "created_by": created_by,
+                "created_at": str(int(time.time())),
+            })
+            pipe.hset(table("api_keys", tenant_id), key_id, hashed)
+            await pipe.execute()
+        return {"key_id": key_id, "api_key": api_key, "tenant_id": tenant_id, "rpm": rpm}
 
-    async def list_keys(self, team_id: str) -> list[dict]:
-        key_ids = await self.r.smembers(TEAM_KEYS_PREFIX + team_id)
+    async def list_keys(self, tenant_id: int) -> list[dict]:
+        hashes = await self.r.hgetall(table("api_keys", tenant_id))
         keys = []
-        for kid in sorted(key_ids):
-            hashed = await self.r.get(KEYMAP_PREFIX + kid)
-            if not hashed:
-                continue
+        for kid, hashed in sorted(hashes.items()):
             data = await self.r.hgetall(KEY_PREFIX + hashed)
             if data:
                 keys.append({
                     "key_id": kid,
-                    "team_id": data.get("team_id", ""),
+                    "tenant_id": tenant_id,
                     "rpm": int(data.get("rpm", 0)),
                     "status": data.get("status", ""),
+                    "created_by": data.get("created_by", ""),
+                    "created_at": int(data.get("created_at", 0)),
                 })
         return keys
 
-    async def revoke_key(self, key_id: str) -> bool:
-        hashed = await self.r.get(KEYMAP_PREFIX + key_id)
+    async def active_keys_created_by(self, user_id: str) -> list[dict]:
+        keys = [k for tid in await self.tenants_in(PLATFORM) for k in await self.list_keys(tid)]
+        return [k for k in keys if k["created_by"] == user_id and k["status"] == "active"]
+
+    async def revoke_key(self, tenant_id: int, key_id: str) -> bool:
+        hashed = await self.r.hget(table("api_keys", tenant_id), key_id)
         if not hashed:
             return False
         await self.r.hset(KEY_PREFIX + hashed, "status", "revoked")
@@ -148,9 +160,9 @@ class Store:
             })
         return sorted(prices, key=lambda p: p["model"])
 
-    async def create_prompt(self, prompt_id: str, name: str, template: str) -> dict:
+    async def create_prompt(self, tenant_id: int, prompt_id: str, name: str, template: str) -> dict:
         now = int(time.time())
-        meta_key = PROMPT_PREFIX + prompt_id
+        meta_key = table("prompt", tenant_id, prompt_id)
         await self.r.hset(meta_key, mapping={
             "name": name,
             "active_version": "1",
@@ -161,16 +173,16 @@ class Store:
             "template": template,
             "created_at": str(now),
         })
-        await self.r.sadd(PROMPTS_INDEX, prompt_id)
-        return {"prompt_id": prompt_id, "name": name, "active_version": 1, "latest_version": 1}
+        await self.r.sadd(table("prompts", tenant_id), prompt_id)
+        return {"prompt_id": prompt_id, "name": name, "version": 1, "active_version": 1, "latest_version": 1}
 
-    async def get_prompt(self, prompt_id: str) -> dict | None:
-        meta = await self.r.hgetall(PROMPT_PREFIX + prompt_id)
+    async def get_prompt(self, tenant_id: int, prompt_id: str) -> dict | None:
+        meta = await self.r.hgetall(table("prompt", tenant_id, prompt_id))
         if not meta:
             return None
         active_v = int(meta.get("active_version", 1))
         latest_v = int(meta.get("latest_version", 1))
-        v_data = await self.r.hgetall(f"{PROMPT_PREFIX}{prompt_id}:v:{active_v}")
+        v_data = await self.r.hgetall(table("prompt", tenant_id, prompt_id, "v", active_v))
         return {
             "prompt_id": prompt_id,
             "name": meta.get("name", ""),
@@ -182,11 +194,11 @@ class Store:
             "updated_at": int(v_data.get("created_at", 0)),
         }
 
-    async def get_prompt_version(self, prompt_id: str, version: int) -> dict | None:
-        meta = await self.r.hgetall(PROMPT_PREFIX + prompt_id)
+    async def get_prompt_version(self, tenant_id: int, prompt_id: str, version: int) -> dict | None:
+        meta = await self.r.hgetall(table("prompt", tenant_id, prompt_id))
         if not meta:
             return None
-        v_data = await self.r.hgetall(f"{PROMPT_PREFIX}{prompt_id}:v:{version}")
+        v_data = await self.r.hgetall(table("prompt", tenant_id, prompt_id, "v", version))
         if not v_data:
             return None
         return {
@@ -196,14 +208,14 @@ class Store:
             "created_at": int(v_data.get("created_at", 0)),
         }
 
-    async def list_prompt_versions(self, prompt_id: str) -> list[dict]:
-        meta = await self.r.hgetall(PROMPT_PREFIX + prompt_id)
+    async def list_prompt_versions(self, tenant_id: int, prompt_id: str) -> list[dict]:
+        meta = await self.r.hgetall(table("prompt", tenant_id, prompt_id))
         if not meta:
             return []
         latest = int(meta.get("latest_version", 1))
         versions = []
         for v in range(1, latest + 1):
-            vd = await self.r.hgetall(f"{PROMPT_PREFIX}{prompt_id}:v:{v}")
+            vd = await self.r.hgetall(table("prompt", tenant_id, prompt_id, "v", v))
             if vd:
                 versions.append({
                     "version": v,
@@ -212,17 +224,17 @@ class Store:
                 })
         return versions
 
-    async def list_prompts(self) -> list[dict]:
-        ids = await self.r.smembers(PROMPTS_INDEX)
+    async def list_prompts(self, tenant_id: int) -> list[dict]:
+        ids = await self.r.smembers(table("prompts", tenant_id))
         prompts = []
         for pid in sorted(ids):
-            p = await self.get_prompt(pid)
+            p = await self.get_prompt(tenant_id, pid)
             if p:
                 prompts.append(p)
         return prompts
 
-    async def update_prompt(self, prompt_id: str, template: str) -> dict | None:
-        meta_key = PROMPT_PREFIX + prompt_id
+    async def update_prompt(self, tenant_id: int, prompt_id: str, template: str) -> dict | None:
+        meta_key = table("prompt", tenant_id, prompt_id)
         if not await self.r.exists(meta_key):
             return None
         latest = int(await self.r.hget(meta_key, "latest_version") or 1)
@@ -236,10 +248,10 @@ class Store:
             "latest_version": str(new_v),
             "active_version": str(new_v),
         })
-        return await self.get_prompt(prompt_id)
+        return await self.get_prompt(tenant_id, prompt_id)
 
-    async def promote_prompt(self, prompt_id: str, version: int) -> dict | None:
-        meta_key = PROMPT_PREFIX + prompt_id
+    async def promote_prompt(self, tenant_id: int, prompt_id: str, version: int) -> dict | None:
+        meta_key = table("prompt", tenant_id, prompt_id)
         if not await self.r.exists(meta_key):
             return None
         latest = int(await self.r.hget(meta_key, "latest_version") or 1)
@@ -249,14 +261,14 @@ class Store:
         if not await self.r.exists(v_key):
             return None
         await self.r.hset(meta_key, "active_version", str(version))
-        return await self.get_prompt(prompt_id)
+        return await self.get_prompt(tenant_id, prompt_id)
 
-    async def render_prompt(self, prompt_id: str, variables: dict, version: int | None = None) -> str | None:
-        meta = await self.r.hgetall(PROMPT_PREFIX + prompt_id)
+    async def render_prompt(self, tenant_id: int, prompt_id: str, variables: dict, version: int | None = None) -> str | None:
+        meta = await self.r.hgetall(table("prompt", tenant_id, prompt_id))
         if not meta:
             return None
         v = version if version is not None else int(meta.get("active_version", 1))
-        v_data = await self.r.hgetall(f"{PROMPT_PREFIX}{prompt_id}:v:{v}")
+        v_data = await self.r.hgetall(table("prompt", tenant_id, prompt_id, "v", v))
         if not v_data:
             return None
         template = v_data.get("template", "")
@@ -266,9 +278,9 @@ class Store:
 
     # --- Eval datasets ---
 
-    async def create_dataset(self, dataset_id: str, name: str, prompt_id: str, cases: list[dict]) -> dict:
+    async def create_dataset(self, tenant_id: int, dataset_id: str, name: str, prompt_id: str, cases: list[dict]) -> dict:
         now = int(time.time())
-        ds_key = DATASET_PREFIX + dataset_id
+        ds_key = table("dataset", tenant_id, dataset_id)
         await self.r.hset(ds_key, mapping={
             "name": name,
             "prompt_id": prompt_id,
@@ -278,14 +290,14 @@ class Store:
         if cases:
             await self.r.delete(f"{ds_key}:cases")
             await self.r.rpush(f"{ds_key}:cases", *[json.dumps(c) for c in cases])
-        await self.r.sadd(DATASETS_INDEX, dataset_id)
+        await self.r.sadd(table("datasets", tenant_id), dataset_id)
         return {"dataset_id": dataset_id, "name": name, "prompt_id": prompt_id, "case_count": len(cases)}
 
-    async def get_dataset(self, dataset_id: str) -> dict | None:
-        data = await self.r.hgetall(DATASET_PREFIX + dataset_id)
+    async def get_dataset(self, tenant_id: int, dataset_id: str) -> dict | None:
+        data = await self.r.hgetall(table("dataset", tenant_id, dataset_id))
         if not data:
             return None
-        cases_raw = await self.r.lrange(f"{DATASET_PREFIX}{dataset_id}:cases", 0, -1)
+        cases_raw = await self.r.lrange(table("dataset", tenant_id, dataset_id, "cases"), 0, -1)
         cases = [json.loads(c) for c in cases_raw]
         return {
             "dataset_id": dataset_id,
@@ -296,11 +308,11 @@ class Store:
             "created_at": int(data.get("created_at", 0)),
         }
 
-    async def list_datasets(self) -> list[dict]:
-        ids = await self.r.smembers(DATASETS_INDEX)
+    async def list_datasets(self, tenant_id: int) -> list[dict]:
+        ids = await self.r.smembers(table("datasets", tenant_id))
         datasets = []
         for did in sorted(ids):
-            data = await self.r.hgetall(DATASET_PREFIX + did)
+            data = await self.r.hgetall(table("dataset", tenant_id, did))
             if data:
                 datasets.append({
                     "dataset_id": did,
@@ -313,10 +325,10 @@ class Store:
 
     # --- Eval runs ---
 
-    async def create_eval_run(self, run_id: str, prompt_id: str, dataset_id: str,
+    async def create_eval_run(self, tenant_id: int, run_id: str, prompt_id: str, dataset_id: str,
                               versions: list[int], models: list[str]) -> dict:
         now = int(time.time())
-        run_key = EVAL_RUN_PREFIX + run_id
+        run_key = table("eval_run", tenant_id, run_id)
         await self.r.hset(run_key, mapping={
             "prompt_id": prompt_id,
             "dataset_id": dataset_id,
@@ -326,27 +338,27 @@ class Store:
             "created_at": str(now),
             "finished_at": "0",
         })
-        await self.r.zadd(EVAL_RUNS_INDEX, {run_id: now})
+        await self.r.zadd(table("eval_runs", tenant_id), {run_id: now})
         return {
             "run_id": run_id, "prompt_id": prompt_id, "dataset_id": dataset_id,
             "versions": versions, "models": models, "status": "running",
         }
 
-    async def append_eval_result(self, run_id: str, result: dict) -> None:
-        await self.r.rpush(f"{EVAL_RUN_PREFIX}{run_id}:results", json.dumps(result))
+    async def append_eval_result(self, tenant_id: int, run_id: str, result: dict) -> None:
+        await self.r.rpush(table("eval_run", tenant_id, run_id, "results"), json.dumps(result))
 
-    async def finish_eval_run(self, run_id: str, status: str = "completed") -> None:
-        run_key = EVAL_RUN_PREFIX + run_id
+    async def finish_eval_run(self, tenant_id: int, run_id: str, status: str = "completed") -> None:
+        run_key = table("eval_run", tenant_id, run_id)
         await self.r.hset(run_key, mapping={
             "status": status,
             "finished_at": str(int(time.time())),
         })
 
-    async def get_eval_run(self, run_id: str) -> dict | None:
-        data = await self.r.hgetall(EVAL_RUN_PREFIX + run_id)
+    async def get_eval_run(self, tenant_id: int, run_id: str) -> dict | None:
+        data = await self.r.hgetall(table("eval_run", tenant_id, run_id))
         if not data:
             return None
-        results_raw = await self.r.lrange(f"{EVAL_RUN_PREFIX}{run_id}:results", 0, -1)
+        results_raw = await self.r.lrange(table("eval_run", tenant_id, run_id, "results"), 0, -1)
         results = [json.loads(r) for r in results_raw]
         return {
             "run_id": run_id,
@@ -360,11 +372,11 @@ class Store:
             "results": results,
         }
 
-    async def list_eval_runs(self) -> list[dict]:
-        run_ids = await self.r.zrevrange(EVAL_RUNS_INDEX, 0, 49)
+    async def list_eval_runs(self, tenant_id: int) -> list[dict]:
+        run_ids = await self.r.zrevrange(table("eval_runs", tenant_id), 0, 49)
         runs = []
         for rid in run_ids:
-            data = await self.r.hgetall(EVAL_RUN_PREFIX + rid)
+            data = await self.r.hgetall(table("eval_run", tenant_id, rid))
             if data:
                 runs.append({
                     "run_id": rid,
@@ -377,76 +389,64 @@ class Store:
                 })
         return runs
 
-    async def read_traces(self, count: int = 50, team_id: str | None = None) -> list[dict]:
-        raw = await self.r.xrevrange(TRACE_STREAM, count=count * 3 if team_id else count)
-        traces = []
-        for entry_id, fields in raw:
-            data = fields.get("data") or fields.get("event")
-            if not data:
-                continue
+    async def tenants_in(self, tenant_id: int) -> list[int]:
+        """The tenants a session covers: its own, or for PLATFORM all of them."""
+        if tenant_id != PLATFORM:
+            return [tenant_id]
+        return [PLATFORM, *sorted(map(int, await self.r.hkeys(TENANTS)))]
+
+    async def _trace_events(self, tenant_id: int, count: int | None = None, since_ms: int = 0) -> list[tuple[str, dict]]:
+        """Newest first, across the tenants this session covers."""
+        async with self.r.pipeline(transaction=False) as pipe:
+            for tid in await self.tenants_in(tenant_id):
+                pipe.xrevrange(table("trace.events", tid), min=since_ms or "-", count=count)
+            streams = await pipe.execute()
+        events = []
+        for entry_id, fields in (entry for stream in streams for entry in stream):
             try:
-                ev = json.loads(data)
+                events.append((entry_id, json.loads(fields.get("data") or fields.get("event") or "")))
             except (json.JSONDecodeError, TypeError):
                 continue
-            if team_id and ev.get("team_id") != team_id:
-                continue
-            ev["_id"] = entry_id
-            traces.append(ev)
-            if len(traces) >= count:
-                break
-        return traces
+        events.sort(key=lambda e: tuple(map(int, e[0].split("-"))), reverse=True)
+        return events[:count]
 
-    async def dashboard_stats(self) -> dict:
-        team_ids = await self.r.smembers(TEAMS_INDEX)
-        total_teams = len(team_ids)
-        active_teams = 0
-        total_tok = 0
-        total_inr = 0
-        for tid in team_ids:
-            team = await self.r.hgetall(TEAM_PREFIX + tid)
-            if team.get("status") == "active":
-                active_teams += 1
-            bud = await self.r.hgetall(BUDGET_PREFIX + tid)
-            total_tok += int(bud.get("tok_used", 0))
-            total_inr += int(bud.get("inr_used_micro", 0))
-        trace_len = await self.r.xlen(TRACE_STREAM)
+    async def read_traces(self, tenant_id: int, count: int = 50) -> list[dict]:
+        return [{**ev, "_id": entry_id} for entry_id, ev in await self._trace_events(tenant_id, count)]
+
+    async def dashboard_stats(self, tenant_id: int) -> dict:
+        tenants = [t for tid in await self.tenants_in(tenant_id) if (t := await self.get_team(tid))]
+        async with self.r.pipeline(transaction=False) as pipe:
+            for tid in await self.tenants_in(tenant_id):
+                pipe.xlen(table("trace.events", tid))
+            trace_counts = await pipe.execute()
         return {
-            "total_teams": total_teams,
-            "active_teams": active_teams,
-            "total_tokens_used": total_tok,
-            "total_inr_used_micro": total_inr,
-            "trace_events": trace_len,
+            "total_teams": len(tenants),
+            "active_teams": sum(t["status"] == "active" for t in tenants),
+            "total_tokens_used": sum(t["tok_used"] for t in tenants),
+            "total_inr_used_micro": sum(t["inr_used_micro"] for t in tenants),
+            "trace_events": sum(trace_counts),
         }
 
-    async def dashboard_analytics(self, window_seconds: int = 3600) -> dict:
-        now = time.time()
-        cutoff = now - window_seconds
-        cutoff_ms = str(int(cutoff * 1000))
-        raw = await self.r.xrange(TRACE_STREAM, min=cutoff_ms)
+    async def dashboard_analytics(self, tenant_id: int, window_seconds: int = 3600) -> dict:
+        since_ms = int((time.time() - window_seconds) * 1000)
+        events = await self._trace_events(tenant_id, since_ms=since_ms)
 
         latencies: list[float] = []
         total = 0
         errors = 0
-        per_team: dict[str, dict] = {}
+        per_team: dict[int, dict] = {}
         per_provider: dict[str, dict] = {}
         per_model: dict[str, int] = {}
         time_buckets: dict[int, dict] = {}
 
-        for entry_id, fields in raw:
-            data = fields.get("data") or fields.get("event")
-            if not data:
-                continue
-            try:
-                ev = json.loads(data)
-            except (json.JSONDecodeError, TypeError):
-                continue
+        for entry_id, ev in events:
             if "latency_ms" not in ev:
                 continue
 
             total += 1
             status = int(ev.get("status", 0))
             lat = float(ev.get("latency_ms", 0))
-            team = ev.get("team_id", "unknown")
+            team = ev.get("tenant_id", PLATFORM)
             provider = ev.get("provider", "unknown")
             model = ev.get("model", "unknown")
             try:

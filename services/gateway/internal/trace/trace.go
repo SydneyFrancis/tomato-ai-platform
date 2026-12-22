@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -13,6 +14,7 @@ import (
 const (
 	bufferSize   = 4096
 	writeTimeout = 500 * time.Millisecond
+	streamPrefix = "trace.events:"
 	eventField   = "event"
 	sourceName   = "gateway"
 )
@@ -24,7 +26,7 @@ type Event struct {
 	ID        string  `json:"id"`
 	TS        string  `json:"ts"`
 	Source    string  `json:"source"`
-	TeamID    string  `json:"team_id,omitempty"`
+	TenantID  int64   `json:"tenant_id"` // 0, the platform itself, when the API key is unknown
 	KeyID     string  `json:"key_id,omitempty"`
 	Status    int     `json:"status"`
 	ErrorCode string  `json:"error_code,omitempty"`
@@ -36,7 +38,6 @@ type Event struct {
 // Emitter queues events in memory and writes them from one goroutine.
 type Emitter struct {
 	rdb    *redis.Client
-	stream string
 	maxLen int64
 	events chan Event
 	onDrop func()
@@ -44,8 +45,8 @@ type Emitter struct {
 }
 
 // NewEmitter returns an emitter; call Run to start writing.
-func NewEmitter(rdb *redis.Client, stream string, maxLen int64, onDrop func(), log *slog.Logger) *Emitter {
-	return &Emitter{rdb: rdb, stream: stream, maxLen: maxLen, events: make(chan Event, bufferSize), onDrop: onDrop, log: log}
+func NewEmitter(rdb *redis.Client, maxLen int64, onDrop func(), log *slog.Logger) *Emitter {
+	return &Emitter{rdb: rdb, maxLen: maxLen, events: make(chan Event, bufferSize), onDrop: onDrop, log: log}
 }
 
 // NewEvent starts an event for a request received at start.
@@ -62,14 +63,27 @@ func (e *Emitter) Emit(ev Event) {
 	}
 }
 
-// Run writes queued events until ctx is cancelled.
+// Run writes queued events until ctx is cancelled, then writes what is still
+// queued and returns.
 func (e *Emitter) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			e.drain()
 			return
 		case ev := <-e.events:
 			e.write(ev)
+		}
+	}
+}
+
+func (e *Emitter) drain() {
+	for {
+		select {
+		case ev := <-e.events:
+			e.write(ev)
+		default:
+			return
 		}
 	}
 }
@@ -83,7 +97,7 @@ func (e *Emitter) write(ev Event) {
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
 	err = e.rdb.XAdd(ctx, &redis.XAddArgs{
-		Stream: e.stream,
+		Stream: streamPrefix + strconv.FormatInt(ev.TenantID, 10),
 		MaxLen: e.maxLen,
 		Approx: true,
 		Values: map[string]any{eventField: payload},

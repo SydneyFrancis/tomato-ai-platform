@@ -11,7 +11,6 @@ from .redis_store import Store
 
 log = logging.getLogger(__name__)
 
-GATEWAY_URL = "http://gateway:8080"
 ACCURACY_THRESHOLD = 0.8
 
 
@@ -31,19 +30,20 @@ def _similarity(a: str, b: str) -> float:
 
 async def run_eval(
     store: Store,
+    tenant_id: int,
     run_id: str,
     prompt_id: str,
     dataset_id: str,
     versions: list[int],
     models: list[str],
     api_key: str,
-    gateway_url: str = GATEWAY_URL,
+    gateway_url: str,
     judge_model: str | None = None,
 ) -> None:
     try:
-        dataset = await store.get_dataset(dataset_id)
+        dataset = await store.get_dataset(tenant_id, dataset_id)
         if not dataset:
-            await store.finish_eval_run(run_id, "failed")
+            await store.finish_eval_run(tenant_id, run_id, "failed")
             return
 
         cases = dataset["cases"]
@@ -53,9 +53,9 @@ async def run_eval(
                 expected = case.get("expected", "")
 
                 for version in versions:
-                    rendered = await store.render_prompt(prompt_id, variables, version)
+                    rendered = await store.render_prompt(tenant_id, prompt_id, variables, version)
                     if rendered is None:
-                        await store.append_eval_result(run_id, {
+                        await store.append_eval_result(tenant_id, run_id, {
                             "case_index": case_idx,
                             "version": version,
                             "model": "",
@@ -76,12 +76,12 @@ async def run_eval(
                             result["judge_score"] = judge_score
                             if judge_score is not None:
                                 result["accuracy"] = judge_score
-                        await store.append_eval_result(run_id, result)
+                        await store.append_eval_result(tenant_id, run_id, result)
 
-        await store.finish_eval_run(run_id, "completed")
+        await store.finish_eval_run(tenant_id, run_id, "completed")
     except Exception as exc:
         log.exception("eval run %s failed", run_id)
-        await store.finish_eval_run(run_id, f"failed: {exc}")
+        await store.finish_eval_run(tenant_id, run_id, f"failed: {exc}")
 
 
 async def _run_single(

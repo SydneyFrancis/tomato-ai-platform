@@ -118,8 +118,8 @@ if settings.test_hooks:
     @app.post("/api/eval/team")
     async def eval_team(request: Request):
         body = await request.json()
-        team_id = body.get("team_id", "")
-        return {"team_id": team_id, "status": "ok", "providers": list(_router._providers.keys())}
+        tenant_id = body.get("tenant_id")
+        return {"tenant_id": tenant_id, "status": "ok", "providers": list(_router._providers.keys())}
 
 
 if __name__ == "__main__":

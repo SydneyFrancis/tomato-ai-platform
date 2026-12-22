@@ -5,13 +5,13 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,7 +32,11 @@ const (
 	readyTimeout       = time.Second
 	readHeaderTimeout  = 10 * time.Second
 	idleTimeout        = 120 * time.Second
-	shutdownTimeout    = 30 * time.Second
+
+	// Shutdown takes at most shutdownTimeout + flushTimeout. The container's
+	// stop_grace_period must be longer, or Docker kills the process first.
+	shutdownTimeout = 30 * time.Second
+	flushTimeout    = 5 * time.Second
 )
 
 func main() {
@@ -59,14 +63,15 @@ func main() {
 	defer stop()
 
 	limiter := limits.New(rdb)
-	traces := trace.NewEmitter(rdb, cfg.TraceStream, cfg.TraceMaxLen, metrics.TracesDropped.Inc, log)
-	go traces.Run(ctx)
+	traces := trace.NewEmitter(rdb, cfg.TraceMaxLen, metrics.TracesDropped.Inc, log)
+	bg := startBackground(traces.Run)
 
 	handler := proxy.New(cfg, proxy.Deps{
 		Limiter:  limiter,
-		Upstream: proxy.NewUpstreamClient(cfg.UpstreamHeaderTimeout, cfg.AIServiceURL),
+		Upstream: proxy.NewUpstreamClient(cfg.UpstreamHeaderTimeout),
 		Traces:   traces,
 		Log:      log,
+		RunAsync: bg.settlements.Go,
 	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", handler.ChatCompletions)
@@ -86,31 +91,92 @@ func main() {
 	})
 
 	srv := &http.Server{
-		Addr:              cfg.ListenAddr,
 		Handler:           mux,
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 	}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
-	}()
-
+	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		log.Error("cannot listen", "addr", cfg.ListenAddr, "error", err)
+		os.Exit(1)
+	}
 	log.Info("gateway listening", "addr", cfg.ListenAddr, "ai_service", cfg.AIServiceURL, "test_hooks", cfg.TestHooks)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Error("server stopped", "error", err)
+	serveErr := serve(ctx, srv, listener, shutdownTimeout)
+	if serveErr != nil {
+		log.Error("server stopped", "error", serveErr)
+	}
+	bg.finish(flushTimeout, log)
+	if serveErr != nil {
 		os.Exit(1)
 	}
 }
 
-func healthcheck() int {
-	addr := os.Getenv("LISTEN_ADDR")
-	if addr == "" {
-		addr = ":8080"
+// background is the work that outlives a request: budget settlements and the
+// trace writer. It ignores the stop signal, because draining requests still
+// start settlements and emit traces.
+type background struct {
+	settlements sync.WaitGroup
+	tracing     sync.WaitGroup
+	stopTraces  context.CancelFunc
+}
+
+func startBackground(runTraces func(context.Context)) *background {
+	ctx, cancel := context.WithCancel(context.Background())
+	bg := &background{stopTraces: cancel}
+	bg.tracing.Go(func() { runTraces(ctx) })
+	return bg
+}
+
+// finish waits up to timeout in total for settlements, then for queued traces.
+// Call it once requests have drained.
+func (b *background) finish(timeout time.Duration, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if !waitFor(ctx, &b.settlements) {
+		log.Error("exiting with unfinished budget settlements")
 	}
-	_, port, err := net.SplitHostPort(addr)
+	b.stopTraces()
+	if !waitFor(ctx, &b.tracing) {
+		log.Warn("exiting with unwritten traces")
+	}
+}
+
+// serve handles requests until ctx is cancelled, then stops accepting new ones
+// and waits up to drainTimeout for the active ones to finish. It returns nil
+// only after a complete drain.
+func serve(ctx context.Context, srv *http.Server, listener net.Listener, drainTimeout time.Duration) error {
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(listener) }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	drainCtx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+	defer cancel()
+	if err := srv.Shutdown(drainCtx); err != nil {
+		return fmt.Errorf("requests still active after %s: %w", drainTimeout, err)
+	}
+	return nil
+}
+
+// waitFor reports whether wg finished before ctx ended.
+func waitFor(ctx context.Context, wg *sync.WaitGroup) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func healthcheck() int {
+	_, port, err := net.SplitHostPort(config.ListenAddr())
 	if err != nil {
 		return 1
 	}
@@ -128,14 +194,7 @@ func healthcheck() int {
 
 func newLogger(level string) *slog.Logger {
 	var lvl slog.Level
-	switch strings.ToLower(level) {
-	case "debug":
-		lvl = slog.LevelDebug
-	case "warn":
-		lvl = slog.LevelWarn
-	case "error":
-		lvl = slog.LevelError
-	default:
+	if err := lvl.UnmarshalText([]byte(level)); err != nil {
 		lvl = slog.LevelInfo
 	}
 	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl}))

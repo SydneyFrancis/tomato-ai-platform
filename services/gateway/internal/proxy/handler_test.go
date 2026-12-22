@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ import (
 
 const (
 	testKey        = "tmt_test"
-	testTeam       = "team_1"
+	testTenant     = 7
 	testKeyID      = "key_1"
 	testToken      = "internal-secret"
 	helloBody      = `{"model":"auto","messages":[{"role":"user","content":"hello"}]}`
@@ -29,7 +30,8 @@ const (
 )
 
 type settleCall struct {
-	teamID, model            string
+	tenantID                 int64
+	model                    string
 	promptTokens, completion int64
 }
 
@@ -43,8 +45,8 @@ func (f *fakeLimiter) Admit(_ context.Context, _ string, _ int64, _ time.Time) (
 	return f.decision, f.err
 }
 
-func (f *fakeLimiter) Settle(_ context.Context, teamID, model string, p, c int64) (int64, error) {
-	f.settled = append(f.settled, settleCall{teamID, model, p, c})
+func (f *fakeLimiter) Settle(_ context.Context, tenantID int64, model string, p, c int64) (int64, error) {
+	f.settled = append(f.settled, settleCall{tenantID, model, p, c})
 	return 0, nil
 }
 
@@ -85,7 +87,7 @@ func newTestHandler(lim *fakeLimiter, up *scriptedUpstream, testHooks bool) (*Ha
 }
 
 func okDecision() limits.Decision {
-	return limits.Decision{Outcome: limits.OutcomeOK, KeyID: testKeyID, TeamID: testTeam, RemainingTokens: 5000}
+	return limits.Decision{Outcome: limits.OutcomeOK, KeyID: testKeyID, TenantID: testTenant, RemainingTokens: 5000}
 }
 
 func serve(h *Handler, body string, headers map[string]string) *httptest.ResponseRecorder {
@@ -112,7 +114,7 @@ func TestStreamSettledWithProviderUsage(t *testing.T) {
 	if strings.Contains(w.Body.String(), "prompt_tokens") {
 		t.Fatal("usage chunk must be hidden")
 	}
-	if len(lim.settled) != 1 || lim.settled[0].teamID != testTeam || lim.settled[0].model != "gpt-test" || lim.settled[0].promptTokens != 11 || lim.settled[0].completion != 4 {
+	if len(lim.settled) != 1 || lim.settled[0].tenantID != testTenant || lim.settled[0].model != "gpt-test" || lim.settled[0].promptTokens != 11 || lim.settled[0].completion != 4 {
 		t.Fatalf("settle calls = %+v", lim.settled)
 	}
 }
@@ -128,7 +130,7 @@ func TestUpstreamGetsInternalHeadersAndBudget(t *testing.T) {
 	if got.Get("Authorization") != "" {
 		t.Fatal("client key must not reach ai-service")
 	}
-	if got.Get("X-Tomato-Internal-Token") != testToken || got.Get("X-Tomato-Team") != testTeam || got.Get("X-Tomato-Key") != testKeyID {
+	if got.Get("X-Tomato-Internal-Token") != testToken || got.Get("X-Tomato-Tenant") != strconv.Itoa(testTenant) || got.Get("X-Tomato-Key") != testKeyID {
 		t.Fatalf("internal headers wrong: %v", got)
 	}
 	if got.Get("X-Tomato-Chaos") != "fail-provider=openai" {

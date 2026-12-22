@@ -1,5 +1,5 @@
 -- Add real usage to the team's budget. No reservation to remove.
--- KEYS[1] bud:{team_id}
+-- KEYS[1] bud:{tenant_id}
 -- ARGV[1] model that answered
 -- ARGV[2] prompt tokens
 -- ARGV[3] completion tokens

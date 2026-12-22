@@ -38,12 +38,16 @@ def redact_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def check_blocked(messages: list[dict[str, Any]]) -> str | None:
+def check_blocked(messages: list[dict[str, Any]], extra_topics: list[str] | None = None) -> str | None:
+    patterns = list(_BLOCKED_TOPICS)
+    if extra_topics:
+        for topic in extra_topics:
+            patterns.append(re.compile(re.escape(topic), re.IGNORECASE))
     for m in messages:
         content = m.get("content", "")
         if not isinstance(content, str):
             continue
-        for pattern in _BLOCKED_TOPICS:
+        for pattern in patterns:
             if pattern.search(content):
                 return pattern.pattern
     return None

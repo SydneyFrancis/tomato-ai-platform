@@ -1,61 +1,75 @@
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from typing import Literal
 
-from ..auth import require_admin
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from ..auth import check_team, current_session, require_platform_admin, require_team
+from ..roles import ADMIN, DELETE, READ, WRITE, Session
+
+NAME_MAX_LENGTH = 64
+VALID_ROUTING_POLICIES = {"default", "cheapest", "fastest", "quality"}
 
 router = APIRouter(prefix="/api/teams", tags=["teams"])
 
 
-VALID_ROUTING_POLICIES = {"default", "cheapest", "fastest", "quality"}
-
-
 class CreateTeam(BaseModel):
-    team_id: str
-    tok_limit: int = 1_000_000
-    inr_limit_micro: int = 500_000_000
+    name: str = Field("", max_length=NAME_MAX_LENGTH)
+    tok_limit: int = Field(1_000_000, ge=0)
+    inr_limit_micro: int = Field(500_000_000, ge=0)
     routing_policy: str = "default"
 
 
 class UpdateTeam(BaseModel):
-    status: str | None = None
-    tok_limit: int | None = None
-    inr_limit_micro: int | None = None
+    status: Literal["active", "disabled"] | None = None
+    tok_limit: int | None = Field(None, ge=0)
+    inr_limit_micro: int | None = Field(None, ge=0)
     routing_policy: str | None = None
 
 
-@router.post("")
-async def create_team(body: CreateTeam, _=Depends(require_admin)):
-    from ..main import store
-    existing = await store.get_team(body.team_id)
-    if existing:
-        raise HTTPException(400, f"Team {body.team_id} already exists")
-    if body.routing_policy not in VALID_ROUTING_POLICIES:
+def _check_policy(policy: str) -> None:
+    if policy not in VALID_ROUTING_POLICIES:
         raise HTTPException(400, f"Invalid routing_policy, must be one of: {VALID_ROUTING_POLICIES}")
-    return await store.create_team(body.team_id, body.tok_limit, body.inr_limit_micro, body.routing_policy)
+
+
+@router.post("")
+async def create_team(body: CreateTeam, session: Session = Depends(require_platform_admin)):
+    from ..main import store, users
+    _check_policy(body.routing_policy)
+    team = await store.create_team(body.name, body.tok_limit, body.inr_limit_micro, body.routing_policy)
+    await users.audit(session.user_id, "team.create", team["tenant_id"])
+    return team
 
 
 @router.get("")
-async def list_teams(_=Depends(require_admin)):
+async def list_teams(session: Session = Depends(current_session)):
     from ..main import store
-    return await store.list_teams()
+    return [t for t in await store.list_teams() if session.can(READ, t["tenant_id"])]
 
 
-@router.get("/{team_id}")
-async def get_team(team_id: str, _=Depends(require_admin)):
+@router.get("/{tenant_id}")
+async def get_team(tenant_id: int, _=Depends(require_team(READ))):
     from ..main import store
-    team = await store.get_team(team_id)
+    team = await store.get_team(tenant_id)
     if not team:
         raise HTTPException(404, "Team not found")
     return team
 
 
-@router.put("/{team_id}")
-async def update_team(team_id: str, body: UpdateTeam, _=Depends(require_admin)):
-    from ..main import store
-    fields = {k: v for k, v in body.model_dump().items() if v is not None}
-    if "routing_policy" in fields and fields["routing_policy"] not in VALID_ROUTING_POLICIES:
-        raise HTTPException(400, f"Invalid routing_policy, must be one of: {VALID_ROUTING_POLICIES}")
-    result = await store.update_team(team_id, **fields)
+@router.put("/{tenant_id}")
+async def update_team(tenant_id: int, body: UpdateTeam, session: Session = Depends(require_team(READ))):
+    """Each field needs its own access: a member must not raise their own budget."""
+    from ..main import store, users
+    fields = body.model_dump(exclude_none=True)
+    if "routing_policy" in fields:
+        check_team(session, WRITE, tenant_id)
+        _check_policy(fields["routing_policy"])
+    if "status" in fields:
+        check_team(session, DELETE, tenant_id)
+    if "tok_limit" in fields or "inr_limit_micro" in fields:
+        check_team(session, ADMIN, tenant_id)
+    result = await store.update_team(tenant_id, **fields)
     if not result:
         raise HTTPException(404, "Team not found")
+    if fields:
+        await users.audit(session.user_id, "team.update", tenant_id, ",".join(f"{k}={v}" for k, v in fields.items()))
     return result

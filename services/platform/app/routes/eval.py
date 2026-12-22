@@ -1,24 +1,31 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
-from ..config import DEFAULT_RPM, DEFAULT_TOK_LIMIT
+from ..auth import require_test_hooks
+from ..config import DEFAULT_RPM, DEFAULT_TOK_LIMIT, MICRO_INR
 
-router = APIRouter(prefix="/api/eval", tags=["eval"])
+router = APIRouter(prefix="/api/eval", tags=["eval"], dependencies=[Depends(require_test_hooks)])
 
 
 @router.post("/team")
 async def eval_create_team(request: Request):
+    """Create a new team, with an optional name, and issue its first key.
+
+    Assignment contract: POST /api/eval/team with optional {"rpm", "budget_inr", "blocked_topics"}
+    returns {"api_key"}.
+    """
     from ..main import store
     body = await request.json()
-    team_id = body.get("team_id", "eval_team")
-    tok_limit = body.get("tok_limit", DEFAULT_TOK_LIMIT)
-    rpm = body.get("rpm", DEFAULT_RPM)
-
-    existing = await store.get_team(team_id)
-    if not existing:
-        await store.create_team(team_id, tok_limit=tok_limit)
-    key_info = await store.issue_key(team_id, rpm=rpm)
-    team = await store.get_team(team_id)
-    return {"team": team, "key": key_info}
+    inr_micro = int(body.get("budget_inr", 500) * MICRO_INR)
+    team = await store.create_team(
+        str(body.get("name", "")),
+        tok_limit=body.get("tok_limit", DEFAULT_TOK_LIMIT),
+        inr_limit_micro=inr_micro,
+    )
+    blocked = body.get("blocked_topics")
+    if blocked:
+        await store.set_blocked_topics(team["tenant_id"], blocked)
+    key_data = await store.issue_key(team["tenant_id"], rpm=body.get("rpm", DEFAULT_RPM))
+    return {"api_key": key_data["api_key"], "team": team, "key": key_data}
 
 
 @router.get("/providers")

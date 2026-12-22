@@ -33,7 +33,7 @@ const (
 	maxIdleConns    = 1024
 	idleConnTimeout = 90 * time.Second
 	dialTimeout     = 5 * time.Second
-	requestIDBytes  = 12
+	keepAlive       = 30 * time.Second
 	requestIDPrefix = "req_"
 	bearerPrefix    = "bearer "
 	eventStreamType = "text/event-stream"
@@ -45,7 +45,7 @@ const (
 	headerChaos           = "X-Tomato-Chaos"
 	headerMockScript      = "X-Mock-Script"
 	headerInternal        = "X-Tomato-Internal-Token"
-	headerTeam            = "X-Tomato-Team"
+	headerTenant          = "X-Tomato-Tenant"
 	headerKey             = "X-Tomato-Key"
 	headerBudgetRemaining = "X-Tomato-Budget-Remaining-Tokens"
 	headerRoutingPolicy   = "X-Tomato-Routing-Policy"
@@ -71,7 +71,7 @@ var rejections = map[string]struct {
 // Limiter is what the handler needs from the budget store.
 type Limiter interface {
 	Admit(ctx context.Context, apiKey string, estInputTokens int64, now time.Time) (limits.Decision, error)
-	Settle(ctx context.Context, teamID, model string, promptTokens, completionTokens int64) (int64, error)
+	Settle(ctx context.Context, tenantID int64, model string, promptTokens, completionTokens int64) (int64, error)
 }
 
 // Upstream sends a request to ai-service.
@@ -84,7 +84,8 @@ type TraceSink interface {
 	Emit(ev trace.Event)
 }
 
-// Deps are the handler's injected collaborators.
+// Deps are the handler's injected collaborators. RunAsync runs budget
+// settlement off the request path; the caller waits for it before exiting.
 type Deps struct {
 	Limiter  Limiter
 	Upstream Upstream
@@ -105,36 +106,23 @@ type Handler struct {
 
 // New builds the handler from its dependencies.
 func New(cfg config.Config, deps Deps) *Handler {
-	runAsync := deps.RunAsync
-	if runAsync == nil {
-		runAsync = func(f func()) { go f() }
-	}
 	log := deps.Log
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Handler{cfg: cfg, limiter: deps.Limiter, upstream: deps.Upstream, traces: deps.Traces, log: log, runAsync: runAsync}
+	return &Handler{cfg: cfg, limiter: deps.Limiter, upstream: deps.Upstream, traces: deps.Traces, log: log, runAsync: deps.RunAsync}
 }
 
 // NewUpstreamClient is the production Upstream: a pooled HTTP client.
-// If aiServiceURL starts with "unix://", connect via Unix socket instead of TCP.
-func NewUpstreamClient(headerTimeout time.Duration, aiServiceURL string) *http.Client {
-	transport := &http.Transport{
+func NewUpstreamClient(headerTimeout time.Duration) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: keepAlive}).DialContext,
 		MaxIdleConns:          maxIdleConns,
 		MaxIdleConnsPerHost:   maxIdleConns,
 		IdleConnTimeout:       idleConnTimeout,
 		ResponseHeaderTimeout: headerTimeout,
 		DisableCompression:    true,
-	}
-	if strings.HasPrefix(aiServiceURL, "unix://") {
-		sockPath := strings.TrimPrefix(aiServiceURL, "unix://")
-		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "unix", sockPath)
-		}
-	} else {
-		transport.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
-	}
-	return &http.Client{Transport: transport}
+	}}
 }
 
 // ChatCompletions is the hot path.
@@ -176,7 +164,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, ev, start, http.StatusServiceUnavailable, "limits_unavailable", "Limits service unavailable, please retry.")
 		return
 	}
-	ev.KeyID, ev.TeamID = decision.KeyID, decision.TeamID
+	ev.KeyID, ev.TenantID = decision.KeyID, decision.TenantID
 	if decision.Outcome != limits.OutcomeOK {
 		rej, known := rejections[decision.Outcome]
 		if !known {
@@ -195,7 +183,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, ev, start, http.StatusBadRequest, "invalid_request", "Could not prepare request.")
 		return
 	}
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.cfg.AIServiceHTTPBase+upstreamPath, bytes.NewReader(forward))
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.cfg.AIServiceURL+upstreamPath, bytes.NewReader(forward))
 	if err != nil {
 		h.reject(w, ev, start, http.StatusBadGateway, "upstream_unavailable", "Could not reach ai-service.")
 		return
@@ -233,11 +221,11 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	metrics.Requests.WithLabelValues(strconv.Itoa(resp.StatusCode), code).Inc()
 
 	if resp.StatusCode == http.StatusOK && !cacheHit && result.Usage != nil {
-		teamID := decision.TeamID
+		tenantID := decision.TenantID
 		h.runAsync(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
 			defer cancel()
-			if _, err := h.limiter.Settle(ctx, teamID, result.Model, result.Usage.PromptTokens, result.Usage.CompletionTokens); err != nil {
+			if _, err := h.limiter.Settle(ctx, tenantID, result.Model, result.Usage.PromptTokens, result.Usage.CompletionTokens); err != nil {
 				metrics.SettleErrors.Inc()
 				h.log.Error("settlement failed", "request_id", requestID, "error", err)
 			}
@@ -288,7 +276,7 @@ func (h *Handler) setUpstreamHeaders(upReq, r *http.Request, requestID string, d
 		}
 	}
 	upReq.Header.Set(headerInternal, h.cfg.InternalToken)
-	upReq.Header.Set(headerTeam, d.TeamID)
+	upReq.Header.Set(headerTenant, strconv.FormatInt(d.TenantID, 10))
 	upReq.Header.Set(headerKey, d.KeyID)
 	upReq.Header.Set(headerRequestID, requestID)
 	if d.RemainingTokens > 0 {

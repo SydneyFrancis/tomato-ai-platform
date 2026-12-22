@@ -22,15 +22,18 @@ except ImportError:
 
 import redis.asyncio as aioredis
 
-from .config import CACHE_TTL_SECONDS
+from .config import CACHE_TTL_SECONDS, PLATFORM_TENANT
 
 log = logging.getLogger(__name__)
 
 EMBED_DIM = 256
-MAX_ENTRIES_PER_TEAM = 200
+MAX_ENTRIES_PER_TENANT = 200
 SIMILARITY_THRESHOLD_DEFAULT = 0.85
-HIT_COUNTER_KEY = "cache_metrics:hits"
-MISS_COUNTER_KEY = "cache_metrics:misses"
+CACHE_PREFIX = "sem_cache:"
+METRICS_PREFIX = "cache_metrics:"
+TENANTS_KEY = "tenants"
+HITS = "hits"
+MISSES = "misses"
 
 
 def _normalize_text(messages: list[dict], model: str) -> str:
@@ -82,14 +85,15 @@ class SemanticCache:
         self._ttl = ttl
         self._threshold = threshold
 
-    async def get(self, model: str, messages: list[dict], team_id: str = "") -> dict | None:
+    async def get(self, model: str, messages: list[dict], tenant_id: int = PLATFORM_TENANT) -> dict | None:
         text = _normalize_text(messages, model)
         query_vec = _embed(text)
-        cache_key = f"sem_cache:{team_id}" if team_id else "sem_cache:_global"
+        cache_key = f"{CACHE_PREFIX}{tenant_id}"
+        metrics_key = f"{METRICS_PREFIX}{tenant_id}"
 
         entries = await self._redis.hgetall(cache_key)
         if not entries:
-            await self._redis.incr(MISS_COUNTER_KEY)
+            await self._redis.hincrby(metrics_key, MISSES, 1)
             return None
 
         best_score = -1.0
@@ -109,11 +113,11 @@ class SemanticCache:
         if best_score >= self._threshold and best_entry is not None:
             age = time.time() - best_entry.get("ts", 0)
             if age < self._ttl:
-                log.info("semantic cache hit (score=%.3f, team=%s)", best_score, team_id)
-                await self._redis.incr(HIT_COUNTER_KEY)
+                log.info("semantic cache hit (score=%.3f, tenant=%s)", best_score, tenant_id)
+                await self._redis.hincrby(metrics_key, HITS, 1)
                 return best_entry["resp"]
 
-        await self._redis.incr(MISS_COUNTER_KEY)
+        await self._redis.hincrby(metrics_key, MISSES, 1)
         return None
 
     async def put(
@@ -121,12 +125,12 @@ class SemanticCache:
         model: str,
         messages: list[dict],
         response: dict,
-        team_id: str = "",
+        tenant_id: int = PLATFORM_TENANT,
     ) -> None:
         text = _normalize_text(messages, model)
         query_vec = _embed(text)
         entry_id = hashlib.sha256(text.encode()).hexdigest()[:16]
-        cache_key = f"sem_cache:{team_id}" if team_id else "sem_cache:_global"
+        cache_key = f"{CACHE_PREFIX}{tenant_id}"
 
         entry = {
             "vec": _vec_to_bytes(query_vec).hex(),
@@ -136,7 +140,7 @@ class SemanticCache:
         await self._redis.hset(cache_key, entry_id, _dumps(entry))
 
         count = await self._redis.hlen(cache_key)
-        if count > MAX_ENTRIES_PER_TEAM:
+        if count > MAX_ENTRIES_PER_TENANT:
             all_entries = await self._redis.hgetall(cache_key)
             by_ts = []
             for eid, raw in all_entries.items():
@@ -146,15 +150,18 @@ class SemanticCache:
                 except (ValueError, TypeError):
                     by_ts.append((0, eid))
             by_ts.sort()
-            evict = [eid for _, eid in by_ts[: count - MAX_ENTRIES_PER_TEAM]]
+            evict = [eid for _, eid in by_ts[: count - MAX_ENTRIES_PER_TENANT]]
             if evict:
                 await self._redis.hdel(cache_key, *evict)
 
         await self._redis.expire(cache_key, self._ttl * 2)
 
     async def get_metrics(self) -> dict:
-        hits = int(await self._redis.get(HIT_COUNTER_KEY) or 0)
-        misses = int(await self._redis.get(MISS_COUNTER_KEY) or 0)
+        """Totals over all tenants."""
+        tenant_ids = [PLATFORM_TENANT, *await self._redis.hkeys(TENANTS_KEY)]
+        counts = [await self._redis.hgetall(f"{METRICS_PREFIX}{tid}") for tid in tenant_ids]
+        hits = sum(int(c.get(HITS, 0)) for c in counts)
+        misses = sum(int(c.get(MISSES, 0)) for c in counts)
         total = hits + misses
         return {
             "hits": hits,

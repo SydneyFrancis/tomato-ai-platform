@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, DashboardStats, DashboardAnalytics, TraceEvent } from "../api";
+import { api, DashboardStats, DashboardAnalytics, PLATFORM, teamLabel, TraceEvent } from "../api";
 import StatCard from "../components/StatCard";
+import { useSession } from "../session";
 
 function formatINR(micro: number): string {
   return "\u20B9" + (micro / 1_000_000).toFixed(2);
@@ -65,6 +66,7 @@ type WindowKey = "1h" | "6h" | "24h";
 const WINDOWS: Record<WindowKey, number> = { "1h": 3600, "6h": 21600, "24h": 86400 };
 
 export default function Dashboard() {
+  const { user } = useSession();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [analytics, setAnalytics] = useState<DashboardAnalytics | null>(null);
   const [traces, setTraces] = useState<TraceEvent[]>([]);
@@ -91,8 +93,11 @@ export default function Dashboard() {
   if (err) return <p className="text-red-600">Error: {err}</p>;
   if (!stats || !analytics) return <p className="text-gray-400">Loading...</p>;
 
+  const names = Object.fromEntries((user?.tenants ?? []).map((t) => [t.tenant_id, t.name]));
+  const label = (id: number) => (id === PLATFORM ? "Unknown key" : teamLabel(id, names[id]));
+
   const teamData = Object.entries(analytics.by_team)
-    .map(([name, t]) => ({ name, ...t }))
+    .map(([id, t]) => ({ name: label(Number(id)), ...t }))
     .sort((a, b) => b.requests - a.requests);
 
   const providerData = Object.entries(analytics.by_provider)
@@ -237,7 +242,7 @@ export default function Dashboard() {
             {traces.map((t) => (
               <tr key={t._id} className="hover:bg-gray-50">
                 <td className="px-4 py-2 text-gray-500 whitespace-nowrap">{relativeTime(t.ts)}</td>
-                <td className="px-4 py-2 font-mono text-xs">{t.team_id}</td>
+                <td className="px-4 py-2 font-mono text-xs">{label(t.tenant_id)}</td>
                 <td className="px-4 py-2">{t.model}</td>
                 <td className="px-4 py-2">{t.provider}</td>
                 <td className="px-4 py-2 text-right">
