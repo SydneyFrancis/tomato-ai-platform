@@ -1,14 +1,16 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import require_team
+from ..deps import get_store, get_users
+from ..pg_store import Store
+from ..pg_user_store import UserStore
 from ..roles import ADMIN, READ, Session
 
 router = APIRouter(prefix="/api/teams/{tenant_id}/budget", tags=["budgets"])
 
 
 @router.get("")
-async def get_budget(tenant_id: int, _=Depends(require_team(READ))):
-    from ..main import store
+async def get_budget(tenant_id: int, _=Depends(require_team(READ)), store: Store = Depends(get_store)):
     team = await store.get_team(tenant_id)
     if not team:
         raise HTTPException(404, "Team not found")
@@ -23,8 +25,12 @@ async def get_budget(tenant_id: int, _=Depends(require_team(READ))):
 
 
 @router.post("/reset")
-async def reset_budget(tenant_id: int, session: Session = Depends(require_team(ADMIN))):
-    from ..main import store, users
+async def reset_budget(
+    tenant_id: int,
+    session: Session = Depends(require_team(ADMIN)),
+    store: Store = Depends(get_store),
+    users: UserStore = Depends(get_users),
+):
     team = await store.get_team(tenant_id)
     if not team:
         raise HTTPException(404, "Team not found")

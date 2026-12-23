@@ -4,6 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..auth import check_team, current_session, require_platform_admin, require_team
+from ..deps import get_store, get_users
+from ..pg_store import Store
+from ..pg_user_store import UserStore
 from ..roles import ADMIN, DELETE, READ, WRITE, Session
 
 NAME_MAX_LENGTH = 64
@@ -32,8 +35,12 @@ def _check_policy(policy: str) -> None:
 
 
 @router.post("")
-async def create_team(body: CreateTeam, session: Session = Depends(require_platform_admin)):
-    from ..main import store, users
+async def create_team(
+    body: CreateTeam,
+    session: Session = Depends(require_platform_admin),
+    store: Store = Depends(get_store),
+    users: UserStore = Depends(get_users),
+):
     _check_policy(body.routing_policy)
     team = await store.create_team(body.name, body.tok_limit, body.inr_limit_micro, body.routing_policy)
     await users.audit(session.user_id, "team.create", team["tenant_id"])
@@ -41,14 +48,12 @@ async def create_team(body: CreateTeam, session: Session = Depends(require_platf
 
 
 @router.get("")
-async def list_teams(session: Session = Depends(current_session)):
-    from ..main import store
+async def list_teams(session: Session = Depends(current_session), store: Store = Depends(get_store)):
     return [t for t in await store.list_teams() if session.can(READ, t["tenant_id"])]
 
 
 @router.get("/{tenant_id}")
-async def get_team(tenant_id: int, _=Depends(require_team(READ))):
-    from ..main import store
+async def get_team(tenant_id: int, _=Depends(require_team(READ)), store: Store = Depends(get_store)):
     team = await store.get_team(tenant_id)
     if not team:
         raise HTTPException(404, "Team not found")
@@ -56,9 +61,14 @@ async def get_team(tenant_id: int, _=Depends(require_team(READ))):
 
 
 @router.put("/{tenant_id}")
-async def update_team(tenant_id: int, body: UpdateTeam, session: Session = Depends(require_team(READ))):
+async def update_team(
+    tenant_id: int,
+    body: UpdateTeam,
+    session: Session = Depends(require_team(READ)),
+    store: Store = Depends(get_store),
+    users: UserStore = Depends(get_users),
+):
     """Each field needs its own access: a member must not raise their own budget."""
-    from ..main import store, users
     fields = body.model_dump(exclude_none=True)
     if "routing_policy" in fields:
         check_team(session, WRITE, tenant_id)

@@ -1,4 +1,5 @@
 import os
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,16 +14,21 @@ os.environ["TOMATO_PORTAL_ORIGIN"] = ORIGIN
 os.environ["TOMATO_COOKIE_SECURE"] = "false"
 
 from app.auth import current_session  # noqa: E402
+from app.deps import get_store, get_users  # noqa: E402
 from app.main import app  # noqa: E402
 from app.pg_store import Store  # noqa: E402
 from app.roles import ACTIVE, Session, User  # noqa: E402
 from app.tables import PLATFORM  # noqa: E402
 
 
-def _fake_engine():
-    engine = MagicMock()
-    engine.dispose = AsyncMock()
-    return engine
+def _fake_connect(fake_redis):
+    @asynccontextmanager
+    async def _connect(database_url, redis_url):
+        engine = MagicMock()
+        engine.dispose = AsyncMock()
+        sf = MagicMock()
+        yield sf, fake_redis
+    return _connect
 
 
 @pytest.fixture
@@ -30,9 +36,7 @@ def client():
     """The app on an empty in-memory Redis and a mock SQLAlchemy engine, nobody signed in."""
     fake = FakeAsyncRedis(decode_responses=True)
     with (
-        patch("app.main.aioredis.from_url", return_value=fake),
-        patch("app.main.create_engine", return_value=_fake_engine()),
-        patch("app.main.create_session_factory", return_value=MagicMock()),
+        patch("app.main.connect", new=_fake_connect(fake)),
         patch.object(Store, "sync_all_to_redis", new_callable=AsyncMock),
     ):
         with TestClient(app) as c:
@@ -51,7 +55,12 @@ def admin_client(client):
 
 @pytest.fixture
 def mock_store(client):
-    with patch("app.main.store") as s, patch("app.main.users") as u:
-        u.audit = AsyncMock()
-        u.get = AsyncMock(return_value=None)
-        yield s
+    store = AsyncMock()
+    users = AsyncMock()
+    users.audit = AsyncMock()
+    users.get = AsyncMock(return_value=None)
+    app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_users] = lambda: users
+    yield store
+    app.dependency_overrides.pop(get_store, None)
+    app.dependency_overrides.pop(get_users, None)

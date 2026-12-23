@@ -2,18 +2,19 @@ from fastapi import APIRouter, Depends, Request
 
 from ..auth import require_test_hooks
 from ..config import DEFAULT_RPM, DEFAULT_TOK_LIMIT, MICRO_INR
+from ..deps import get_store
+from ..pg_store import Store
 
 router = APIRouter(prefix="/api/eval", tags=["eval"], dependencies=[Depends(require_test_hooks)])
 
 
 @router.post("/team")
-async def eval_create_team(request: Request):
+async def eval_create_team(request: Request, store: Store = Depends(get_store)):
     """Create a new team, with an optional name, and issue its first key.
 
     Assignment contract: POST /api/eval/team with optional {"rpm", "budget_inr", "blocked_topics"}
     returns {"api_key"}.
     """
-    from ..main import store
     body = await request.json()
     inr_micro = int(body.get("budget_inr", 500) * MICRO_INR)
     team = await store.create_team(

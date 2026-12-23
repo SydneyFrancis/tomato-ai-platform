@@ -1,13 +1,9 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, Team, ApiKey, Budget, teamLabel } from "../api";
+import { api, formatINR, Team, ApiKey, Budget, teamLabel } from "../api";
 import Members from "../components/Members";
 import StatCard from "../components/StatCard";
 import { useSession } from "../session";
-
-function formatINR(micro: number): string {
-  return "\u20B9" + (micro / 1_000_000).toFixed(2);
-}
 
 export default function TeamDetail() {
   const tenantId = Number(useParams<{ tenantId: string }>().tenantId);

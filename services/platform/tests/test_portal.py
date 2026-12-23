@@ -8,6 +8,7 @@ Run them with:  pytest tests/test_portal.py  (with Docker stack up)
 import asyncio
 import json
 import time
+from contextlib import asynccontextmanager
 from unittest.mock import patch
 
 import asyncpg
@@ -66,11 +67,11 @@ def client():
     sf = create_session_factory(engine)
     fake_redis = FakeAsyncRedis(decode_responses=True)
 
-    with (
-        patch("app.main.aioredis.from_url", return_value=fake_redis),
-        patch("app.main.create_engine", return_value=engine),
-        patch("app.main.create_session_factory", return_value=sf),
-    ):
+    @asynccontextmanager
+    async def _connect(database_url, redis_url):
+        yield sf, fake_redis
+
+    with patch("app.main.connect", new=_connect):
         with TestClient(app) as c:
             c.headers["Content-Type"] = "application/json"
             yield c
@@ -105,7 +106,7 @@ def login(c, email, password=PASSWORD, **kwargs):
 @pytest.fixture
 def admin(client):
     """Signed in as root, with two teams."""
-    assert accept(client, run(client, create_admin, main.users, ADMIN, root=True)).status_code == 200
+    assert accept(client, run(client, create_admin, app.state.services.users, ADMIN, root=True)).status_code == 200
     for team in ("search", "ads"):
         assert client.post("/api/teams", json={"name": team}).status_code == 200
     return client
@@ -256,8 +257,8 @@ def test_root_cannot_be_changed_by_anyone(admin, join):
 
 def test_root_cannot_be_given_or_taken(admin, join):
     other, other_id = join("second@x.io", is_admin=True)
-    assert run(admin, create_admin, main.users, "second@x.io", root=True) is None
-    assert run(admin, create_admin, main.users, "third@x.io", root=True) is None
+    assert run(admin, create_admin, app.state.services.users, "second@x.io", root=True) is None
+    assert run(admin, create_admin, app.state.services.users, "third@x.io", root=True) is None
     assert "third@x.io" not in admin.get("/api/users").text
     # Extra fields are ignored: nothing in the API can set root.
     admin.put(f"/api/users/{other_id}", json={"is_root": True})
@@ -273,7 +274,7 @@ def test_root_can_demote_an_admin(admin, join):
 
 
 def test_root_gets_back_in_from_the_server(admin):
-    token = run(admin, create_admin, main.users, ADMIN, root=True)
+    token = run(admin, create_admin, app.state.services.users, ADMIN, root=True)
     assert accept(_as(admin), token, "a brand new password").status_code == 200
     assert admin.get("/api/auth/me").status_code == 401  # the old session ended
     assert login(_as(admin), ADMIN, "a brand new password").json()["is_root"]
@@ -281,10 +282,10 @@ def test_root_gets_back_in_from_the_server(admin):
 
 def test_claiming_root_locks_out_whoever_had_the_account(client):
     """Someone may already know the password of the account that becomes root, or have it open."""
-    first = run(client, create_admin, main.users, "boss@x.io")
+    first = run(client, create_admin, app.state.services.users, "boss@x.io")
     early = _as(client)
     assert accept(early, first, "known to someone else").status_code == 200
-    token = run(client, create_admin, main.users, "boss@x.io", root=True)
+    token = run(client, create_admin, app.state.services.users, "boss@x.io", root=True)
     assert early.get("/api/auth/me").status_code == 401
     assert login(_as(client), "boss@x.io", "known to someone else").status_code == 401
     assert accept(_as(client), token).json()["is_root"]
@@ -293,7 +294,7 @@ def test_claiming_root_locks_out_whoever_had_the_account(client):
 def test_nobody_can_slip_a_password_in_while_root_is_claimed(client):
     """An admin knows a link for the account, uses it, and root is claimed before the password is saved."""
     async def go():
-        users = main.users
+        users = app.state.services.users
         boss = await users.create("boss@x.io")
         used = await users.use_link(await users.new_link(boss.user_id))
         unused = await users.new_link(boss.user_id)
@@ -310,7 +311,7 @@ def test_nobody_can_slip_a_password_in_while_root_is_claimed(client):
 
 
 def test_root_needs_no_flag_to_get_a_new_link(admin):
-    token = run(admin, create_admin, main.users, ADMIN)
+    token = run(admin, create_admin, app.state.services.users, ADMIN)
     assert login(_as(admin), ADMIN).status_code == 200  # the old password works until the link is used
     assert accept(_as(admin), token, "a brand new password").json()["is_root"]
 
@@ -397,10 +398,10 @@ def test_teams_are_numbered_and_names_are_only_labels(admin):
     assert (first["tenant_id"], first["name"]) == (3, "") and (again["tenant_id"], again["name"]) == (4, "search")
     key = admin.post("/api/teams/4/keys", json={}).json()
     assert key["api_key"].startswith("sk-4-") and key["tenant_id"] == 4
-    assert run(admin, main.store.r.hgetall, "tenants") == {"1": "search", "2": "ads", "3": "", "4": "search"}
+    assert run(admin, app.state.services.store.r.hgetall, "tenants") == {"1": "search", "2": "ads", "3": "", "4": "search"}
 
     async def values():
-        r = main.store.r
+        r = app.state.services.store.r
         return [v for k in await r.keys("*") if k != "tenants" and await r.type(k) == "hash" for v in (await r.hgetall(k)).values()]
     assert "search" not in run(admin, values)
 
@@ -439,7 +440,7 @@ def test_who_created_a_key_is_recorded(admin, join):
 
 
 def test_demo_account(admin):
-    password = run(admin, create_demo, main.store, main.users, view_all=False)
+    password = run(admin, create_demo, app.state.services.store, app.state.services.users, view_all=False)
     demo = _as(admin)
     assert login(demo, DEMO_EMAIL, password).status_code == 200
     demo_team = demo.get("/api/auth/me").json()["tenant_id"]
@@ -448,7 +449,7 @@ def test_demo_account(admin):
     assert ACTIONS["read"](demo, SEARCH, "").status_code == 404
     assert demo.get(f"/api/teams/{demo_team}").json()["inr_limit_micro"] == DEMO_INR_LIMIT_MICRO
     assert demo.get("/api/dashboard/stats").json()["total_teams"] == 1
-    again = run(admin, create_demo, main.store, main.users, view_all=True)
+    again = run(admin, create_demo, app.state.services.store, app.state.services.users, view_all=True)
     assert login(_as(admin), DEMO_EMAIL, password).status_code == 401
     demo = _as(admin)
     assert login(demo, DEMO_EMAIL, again).status_code == 200
@@ -472,12 +473,12 @@ def two_tenants(admin, join):
             started = c.post("/api/eval-runs", json=EVAL_RUN)
         assert started.status_code == 200, started.text
         assert tenant in (*run_eval.call_args.args, *run_eval.call_args.kwargs.values())
-        run(admin, main.store.append_eval_result, tenant, started.json()["run_id"], {"version": 1, "model": label})
-        run(admin, main.store.r.xadd, table("trace.events", tenant), {
+        run(admin, app.state.services.store.append_eval_result, tenant, started.json()["run_id"], {"version": 1, "model": label})
+        run(admin, app.state.services.store.r.xadd, table("trace.events", tenant), {
             "data": json.dumps({"tenant_id": tenant, "status": 200, "latency_ms": 5, "ts": time.time()}),
         })
-        run(admin, main.refund_agent.manual_refund, tenant, 1, label)
-        run(admin, main.users.audit, "server", label, tenant)
+        run(admin, app.state.services.refund_agent.manual_refund, tenant, 1, label)
+        run(admin, app.state.services.users.audit, "server", label, tenant)
         if tenant:
             c.post(f"/api/teams/{tenant}/keys", json={})
     return user
@@ -532,9 +533,9 @@ def test_changes_stay_in_the_session_tenant(two_tenants, admin):
     assert user.post("/api/prompts/greet/promote", json={"version": 1}).status_code == 200
     user.post("/api/datasets", json={"dataset_id": "new", "name": "n", "prompt_id": "greet", "cases": [{}]})
     for tenant, versions, active, datasets in ((SEARCH, 2, 1, 2), (ADS, 1, 1, 1), (PLATFORM, 1, 1, 1)):
-        assert len(run(admin, main.store.list_prompt_versions, tenant, "greet")) == versions
-        assert run(admin, main.store.get_prompt, tenant, "greet")["active_version"] == active
-        assert len(run(admin, main.store.list_datasets, tenant)) == datasets
+        assert len(run(admin, app.state.services.store.list_prompt_versions, tenant, "greet")) == versions
+        assert run(admin, app.state.services.store.get_prompt, tenant, "greet")["active_version"] == active
+        assert len(run(admin, app.state.services.store.list_datasets, tenant)) == datasets
 
 
 def test_prompts_and_datasets_exist_only_in_their_own_tenant(admin, join):
@@ -594,12 +595,12 @@ def test_user_without_a_team_can_sign_in_but_sees_nothing(admin, join):
 def test_every_tenant_table_is_named_after_its_tenant(two_tenants, admin):
     not_tenant_owned = ("tenants", "tenant_sequence", "apikey:", "price:", "root_user", "user:", "user_email:",
                         "user_link:", "users", "login_fail")
-    keys = [k for k in run(admin, main.store.r.keys, "*") if not k.startswith(not_tenant_owned)]
+    keys = [k for k in run(admin, app.state.services.store.r.keys, "*") if not k.startswith(not_tenant_owned)]
     assert keys and all(k.split(":")[1] in (str(ADS), str(SEARCH), str(PLATFORM)) for k in keys), keys
 
 
 def test_login_limit_per_address(admin):
     with patch("app.pg_user_store.MAX_FAILURES_PER_IP", 3):
-        run(admin, main.store.r.delete, "login_fail_ip:testclient")
+        run(admin, app.state.services.store.r.delete, "login_fail_ip:testclient")
         statuses = [login(_as(admin), f"u{i}@x.io").status_code for i in range(4)]
     assert statuses == [401, 401, 401, 429]

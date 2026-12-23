@@ -1,11 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, DashboardStats, DashboardAnalytics, PLATFORM, teamLabel, TraceEvent } from "../api";
+import { api, DashboardStats, DashboardAnalytics, formatINR, PLATFORM, teamLabel, TraceEvent } from "../api";
 import StatCard from "../components/StatCard";
 import { useSession } from "../session";
-
-function formatINR(micro: number): string {
-  return "\u20B9" + (micro / 1_000_000).toFixed(2);
-}
 
 function relativeTime(ts: number): string {
   const diff = Date.now() / 1000 - ts;

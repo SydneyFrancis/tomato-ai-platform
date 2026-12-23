@@ -230,6 +230,10 @@ export interface Budget {
   inr_used_micro: number;
 }
 
+export function formatINR(micro: number): string {
+  return "\u20B9" + (micro / 1_000_000).toFixed(2);
+}
+
 export const api = {
   me: () => request<Profile>("/api/auth/me"),
   login: (email: string, password: string) =>

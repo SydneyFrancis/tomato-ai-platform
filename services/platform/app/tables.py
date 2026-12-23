@@ -7,12 +7,6 @@ once and never reused.
 # The number of the platform itself ("All teams"). Teams start at 1.
 PLATFORM = 0
 
-# Registry of all tenants: hash of tenant_id -> name. The name is an optional label, stored only here and
-# never used to find anything. tenant:{tenant_id} has each one's settings.
-TENANTS = "tenants"
-# Last number given out.
-TENANT_SEQUENCE = "tenant_sequence"
-
 
 def table(name: str, tenant_id: int, *ids: str | int) -> str:
     if not is_tenant_id(tenant_id):

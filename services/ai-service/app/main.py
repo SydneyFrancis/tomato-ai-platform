@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
 import uvicorn
@@ -19,18 +20,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname
 log = logging.getLogger("ai-service")
 
 settings = Settings()
-app = FastAPI(title="Tomato AI Service", docs_url="/docs" if settings.test_hooks else None)
-
-_redis: aioredis.Redis | None = None
-_router: Router | None = None
-_cache: SemanticCache | None = None
 
 
-@app.on_event("startup")
-async def _startup() -> None:
-    global _redis, _router, _cache
-
-    _redis = aioredis.from_url(settings.redis_url, decode_responses=True, max_connections=200)
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    rdb = aioredis.from_url(settings.redis_url, decode_responses=True, max_connections=200)
     log.info("connected to redis")
 
     providers = {}
@@ -49,20 +43,25 @@ async def _startup() -> None:
         providers["mock"] = MockProvider("http://mock-provider:9000")
 
     default = settings.default_provider if settings.default_provider in providers else next(iter(providers))
-    _router = Router(providers, default)
+    router = Router(providers, default)
 
+    cache = None
     if settings.cache_enabled:
-        _cache = SemanticCache(_redis, threshold=settings.cache_similarity_threshold)
+        cache = SemanticCache(rdb, threshold=settings.cache_similarity_threshold)
         log.info("semantic cache enabled (threshold=%.2f)", settings.cache_similarity_threshold)
 
+    app.state.redis = rdb
+    app.state.router = router
+    app.state.cache = cache
 
-@app.on_event("shutdown")
-async def _shutdown() -> None:
-    if _router:
-        for p in _router._providers.values():
-            await p.close()
-    if _redis:
-        await _redis.aclose()
+    yield
+
+    for p in router._providers.values():
+        await p.close()
+    await rdb.aclose()
+
+
+app = FastAPI(title="Tomato AI Service", lifespan=lifespan, docs_url="/docs" if settings.test_hooks else None)
 
 
 async def _check_internal_token(request: Request):
@@ -82,7 +81,8 @@ async def chat_completions(request: Request):
     if denied:
         return denied
     return await handle_completions(
-        request, _router, _cache, _redis, settings.guardrails_enabled
+        request, request.app.state.router, request.app.state.cache,
+        request.app.state.redis, settings.guardrails_enabled,
     )
 
 
@@ -96,9 +96,10 @@ async def cache_metrics(request: Request):
     denied = await _check_internal_token(request)
     if denied:
         return denied
-    if _cache is None:
+    cache = request.app.state.cache
+    if cache is None:
         return {"enabled": False}
-    metrics = await _cache.get_metrics()
+    metrics = await cache.get_metrics()
     metrics["enabled"] = True
     metrics["threshold"] = settings.cache_similarity_threshold
     return metrics
@@ -107,10 +108,11 @@ async def cache_metrics(request: Request):
 if settings.test_hooks:
 
     @app.get("/api/eval/providers")
-    async def eval_providers():
+    async def eval_providers(request: Request):
+        router = request.app.state.router
         return {
-            "providers": list(_router._providers.keys()),
-            "breakers": _router.breaker_states(),
+            "providers": list(router._providers.keys()),
+            "breakers": router.breaker_states(),
             "cache_enabled": settings.cache_enabled,
             "guardrails_enabled": settings.guardrails_enabled,
         }
@@ -119,7 +121,8 @@ if settings.test_hooks:
     async def eval_team(request: Request):
         body = await request.json()
         tenant_id = body.get("tenant_id")
-        return {"tenant_id": tenant_id, "status": "ok", "providers": list(_router._providers.keys())}
+        router = request.app.state.router
+        return {"tenant_id": tenant_id, "status": "ok", "providers": list(router._providers.keys())}
 
 
 if __name__ == "__main__":

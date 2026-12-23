@@ -206,9 +206,8 @@ async def _get_blocked_topics(redis_conn: Any, tenant_id: int) -> list[str] | No
     if not redis_conn or tenant_id == PLATFORM_TENANT:
         return None
     try:
-        import json
         raw = await redis_conn.hget(f"tenant:{tenant_id}", "blocked_topics")
-        return json.loads(raw) if raw else None
+        return _loads(raw) if raw else None
     except Exception:
         return None
 

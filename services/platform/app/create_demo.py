@@ -9,10 +9,8 @@ import asyncio
 import secrets
 import sys
 
-import redis.asyncio as aioredis
-
 from .config import MICRO_INR, Settings
-from .database import create_engine, create_session_factory
+from .database import connect
 from .passwords import hash_password
 from .pg_store import Store
 from .pg_user_store import UserStore
@@ -46,14 +44,8 @@ async def create_demo(store: Store, users: UserStore, view_all: bool) -> str:
 
 async def main(view_all: bool) -> None:
     settings = Settings()
-    rdb = aioredis.from_url(settings.redis_url, decode_responses=True)
-    engine = create_engine(settings.database_url)
-    session_factory = create_session_factory(engine)
-    try:
+    async with connect(settings.database_url, settings.redis_url) as (session_factory, rdb):
         password = await create_demo(Store(session_factory, rdb), UserStore(session_factory, rdb), view_all)
-    finally:
-        await engine.dispose()
-        await rdb.aclose()
     print(f"Demo account:\n  email:    {DEMO_EMAIL}\n  password: {password}")
 
 

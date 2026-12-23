@@ -1,11 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, PLATFORM, Team, teamLabel } from "../api";
+import { api, formatINR, PLATFORM, Team, teamLabel } from "../api";
 import { useSession } from "../session";
-
-function formatINR(micro: number): string {
-  return "\u20B9" + (micro / 1_000_000).toFixed(2);
-}
 
 export default function Teams() {
   const { user } = useSession();

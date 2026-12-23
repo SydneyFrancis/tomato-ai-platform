@@ -1,15 +1,12 @@
 import logging
 from contextlib import asynccontextmanager
 
-import redis.asyncio as aioredis
 from fastapi import FastAPI
 
 from .auth import block_cross_site_changes
 from .config import Settings
-from .database import create_engine, create_session_factory
-from .pg_store import Store
-from .pg_user_store import UserStore
-from .refund_agent import RefundAgent
+from .database import connect
+from .deps import Services
 from .routes.auth import router as auth_router
 from .routes.budgets import router as budgets_router
 from .routes.dashboard import router as dashboard_router
@@ -27,26 +24,16 @@ from .routes.users import router as users_router
 log = logging.getLogger(__name__)
 
 settings = Settings()
-store: Store = None  # type: ignore[assignment]
-users: UserStore = None  # type: ignore[assignment]
-refund_agent: RefundAgent = None  # type: ignore[assignment]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global store, users, refund_agent
-    rdb = aioredis.from_url(settings.redis_url, decode_responses=True)
-    engine = create_engine(settings.database_url)
-    session_factory = create_session_factory(engine)
-    store = Store(session_factory, rdb)
-    users = UserStore(session_factory, rdb)
-    refund_agent = RefundAgent(rdb)
-    log.info("syncing Postgres -> Redis cache")
-    await store.sync_all_to_redis()
-    log.info("platform ready (sqlalchemy + asyncpg + redis)")
-    yield
-    await engine.dispose()
-    await rdb.aclose()
+    async with connect(settings.database_url, settings.redis_url) as (session_factory, rdb):
+        app.state.services = Services.create(settings, session_factory, rdb)
+        log.info("syncing Postgres -> Redis cache")
+        await app.state.services.store.sync_all_to_redis()
+        log.info("platform ready (sqlalchemy + asyncpg + redis)")
+        yield
 
 
 app = FastAPI(title="Tomato Platform", lifespan=lifespan)

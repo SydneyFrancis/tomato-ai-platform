@@ -2,6 +2,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..auth import require_team
+from ..deps import get_store, get_users
+from ..pg_store import Store
+from ..pg_user_store import UserStore
 from ..roles import DISABLED, MANAGE, READ, ROLE_PERMISSIONS, Session
 from .auth import EMAIL_MAX_LENGTH
 
@@ -14,8 +17,7 @@ class SetMember(BaseModel):
 
 
 @router.get("")
-async def list_members(tenant_id: int, _=Depends(require_team(READ))):
-    from ..main import users
+async def list_members(tenant_id: int, _=Depends(require_team(READ)), users: UserStore = Depends(get_users)):
     roles = await users.members(tenant_id)
     found = [u for user_id in roles if (u := await users.get(user_id))]
     return [
@@ -25,13 +27,18 @@ async def list_members(tenant_id: int, _=Depends(require_team(READ))):
 
 
 @router.put("")
-async def set_member(tenant_id: int, body: SetMember, session: Session = Depends(require_team(MANAGE))):
+async def set_member(
+    tenant_id: int,
+    body: SetMember,
+    session: Session = Depends(require_team(MANAGE)),
+    store: Store = Depends(get_store),
+    users: UserStore = Depends(get_users),
+):
     """Give an existing user a role on this team.
 
     Owners cannot create accounts: whoever creates one holds its password link,
     and that person may later get access to other teams.
     """
-    from ..main import store, users
     if body.role not in ROLE_PERMISSIONS:
         raise HTTPException(400, f"Role must be one of: {', '.join(ROLE_PERMISSIONS)}")
     if not await store.get_team(tenant_id):
@@ -45,9 +52,13 @@ async def set_member(tenant_id: int, body: SetMember, session: Session = Depends
 
 
 @router.delete("/{user_id}")
-async def remove_member(tenant_id: int, user_id: str, session: Session = Depends(require_team(MANAGE))):
-    from ..main import store, users
-    # A real team only: roles on the whole platform are for admins to change.
+async def remove_member(
+    tenant_id: int,
+    user_id: str,
+    session: Session = Depends(require_team(MANAGE)),
+    store: Store = Depends(get_store),
+    users: UserStore = Depends(get_users),
+):
     if not await store.get_team(tenant_id) or not await users.remove_role(user_id, tenant_id):
         raise HTTPException(404, "Member not found")
     await users.audit(session.user_id, "member.remove", tenant_id, user_id)

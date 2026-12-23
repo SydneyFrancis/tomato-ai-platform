@@ -7,7 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..auth import require_tenant
+from ..config import Settings
+from ..deps import get_settings, get_store
 from ..eval_runner import run_eval
+from ..pg_store import Store
 from ..roles import READ, WRITE, Session
 
 router = APIRouter(prefix="/api/eval-runs", tags=["eval-runs"])
@@ -23,9 +26,12 @@ class CreateEvalRun(BaseModel):
 
 
 @router.post("")
-async def start_eval_run(body: CreateEvalRun, session: Session = Depends(require_tenant(WRITE))):
-    from ..main import settings, store
-
+async def start_eval_run(
+    body: CreateEvalRun,
+    session: Session = Depends(require_tenant(WRITE)),
+    store: Store = Depends(get_store),
+    settings: Settings = Depends(get_settings),
+):
     if len(body.versions) < 1:
         raise HTTPException(400, "At least one version required")
     if len(body.models) < 1:
@@ -52,14 +58,12 @@ async def start_eval_run(body: CreateEvalRun, session: Session = Depends(require
 
 
 @router.get("")
-async def list_eval_runs(session: Session = Depends(require_tenant(READ))):
-    from ..main import store
+async def list_eval_runs(session: Session = Depends(require_tenant(READ)), store: Store = Depends(get_store)):
     return await store.list_eval_runs(session.tenant_id)
 
 
 @router.get("/{run_id}")
-async def get_eval_run(run_id: str, session: Session = Depends(require_tenant(READ))):
-    from ..main import store
+async def get_eval_run(run_id: str, session: Session = Depends(require_tenant(READ)), store: Store = Depends(get_store)):
     run = await store.get_eval_run(session.tenant_id, run_id)
     if not run:
         raise HTTPException(404, "Eval run not found")
@@ -67,8 +71,7 @@ async def get_eval_run(run_id: str, session: Session = Depends(require_tenant(RE
 
 
 @router.get("/{run_id}/summary")
-async def eval_run_summary(run_id: str, session: Session = Depends(require_tenant(READ))):
-    from ..main import store
+async def eval_run_summary(run_id: str, session: Session = Depends(require_tenant(READ)), store: Store = Depends(get_store)):
     run = await store.get_eval_run(session.tenant_id, run_id)
     if not run:
         raise HTTPException(404, "Eval run not found")

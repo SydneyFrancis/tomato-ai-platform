@@ -69,7 +69,8 @@ def _read_token(token: str, settings: Settings) -> dict | None:
 
 async def current_session(request: Request) -> Session:
     """The signed-in user and tenant, with access read fresh from Redis on every request."""
-    from .main import settings, users
+    svc = request.app.state.services
+    settings, users = svc.settings, svc.users
 
     claims = _read_token(request.cookies.get(cookie_name(settings), ""), settings)
     user = await users.get(claims["sub"]) if claims else None
@@ -119,11 +120,9 @@ async def require_platform_admin(session: Session = Depends(current_session)) ->
     return session
 
 
-def require_test_hooks() -> None:
+def require_test_hooks(request: Request) -> None:
     """Hide a route unless TOMATO_TEST_HOOKS is on. These routes have no login."""
-    from .main import settings
-
-    if not settings.test_hooks:
+    if not request.app.state.services.settings.test_hooks:
         raise HTTPException(status_code=404, detail="Not Found")
 
 
@@ -134,7 +133,7 @@ require_test_hooks.access = "test_hooks"
 
 async def block_cross_site_changes(request: Request, call_next: Callable) -> Response:
     """Refuse changes sent by another site: SameSite cookies do not cover login itself."""
-    from .main import settings
+    settings = request.app.state.services.settings
 
     if request.method in CHANGING_METHODS and request.url.path.startswith("/api/"):
         origin = request.headers.get("Origin")

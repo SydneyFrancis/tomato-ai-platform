@@ -2,7 +2,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from ..auth import clear_session, current_session, start_session
+from ..config import Settings
+from ..deps import get_settings, get_store, get_users
 from ..passwords import MAX_LENGTH, hash_password, problem_with, verify_password
+from ..pg_store import Store
+from ..pg_user_store import UserStore
 from ..roles import ACTIVE, READ, ROLE_PERMISSIONS, Session
 from ..tables import PLATFORM
 
@@ -26,9 +30,8 @@ class SwitchTenant(BaseModel):
     tenant_id: int
 
 
-async def _profile(session: Session) -> dict:
+async def _profile(session: Session, store: Store) -> dict:
     """Who is signed in, the tenant this session is for, and the ones it could switch to."""
-    from ..main import store
     user = session.user
     tenants = [
         {"tenant_id": t["tenant_id"], "name": t["name"]}
@@ -45,8 +48,14 @@ async def _profile(session: Session) -> dict:
 
 
 @router.post("/login")
-async def login(body: Login, request: Request, response: Response):
-    from ..main import settings, users
+async def login(
+    body: Login,
+    request: Request,
+    response: Response,
+    settings: Settings = Depends(get_settings),
+    users: UserStore = Depends(get_users),
+    store: Store = Depends(get_store),
+):
     address = request.client.host if request.client else "unknown"
     wait = await users.count_attempt(body.email, address)
     if wait:
@@ -58,13 +67,17 @@ async def login(body: Login, request: Request, response: Response):
     await users.clear_attempt(body.email, address)
     await users.record_login(user.user_id)
     await users.audit(user.user_id, "login")
-    return await _profile(start_session(response, user, user.default_tenant(), settings))
+    return await _profile(start_session(response, user, user.default_tenant(), settings), store)
 
 
 @router.post("/accept")
-async def accept_link(body: AcceptLink, response: Response):
-    from ..main import settings, users
-    # Rules first, so a refused password does not use up the link.
+async def accept_link(
+    body: AcceptLink,
+    response: Response,
+    settings: Settings = Depends(get_settings),
+    users: UserStore = Depends(get_users),
+    store: Store = Depends(get_store),
+):
     problem = problem_with(body.password)
     if problem:
         raise HTTPException(400, problem)
@@ -73,27 +86,36 @@ async def accept_link(body: AcceptLink, response: Response):
         raise HTTPException(400, "This link has expired or was already used. Ask an admin for a new one.")
     user = await users.get(user_id)
     await users.audit(user_id, "password.set")
-    return await _profile(start_session(response, user, user.default_tenant(), settings))
+    return await _profile(start_session(response, user, user.default_tenant(), settings), store)
 
 
 @router.get("/me")
-async def me(session: Session = Depends(current_session)):
-    return await _profile(session)
+async def me(session: Session = Depends(current_session), store: Store = Depends(get_store)):
+    return await _profile(session, store)
 
 
 @router.post("/switch")
-async def switch_tenant(body: SwitchTenant, response: Response, session: Session = Depends(current_session)):
+async def switch_tenant(
+    body: SwitchTenant,
+    response: Response,
+    session: Session = Depends(current_session),
+    settings: Settings = Depends(get_settings),
+    store: Store = Depends(get_store),
+):
     """Issue a token for another tenant the user belongs to. The session does not last longer for it."""
-    from ..main import settings, store
     known = body.tenant_id == PLATFORM or await store.get_team(body.tenant_id)
     if not known or not session.user.can(READ, body.tenant_id):
         raise HTTPException(404, "Team not found")
-    return await _profile(start_session(response, session.user, body.tenant_id, settings, session.expires_at))
+    return await _profile(start_session(response, session.user, body.tenant_id, settings, session.expires_at), store)
 
 
 @router.post("/logout")
-async def logout(response: Response, session: Session = Depends(current_session)):
-    from ..main import settings, users
+async def logout(
+    response: Response,
+    session: Session = Depends(current_session),
+    settings: Settings = Depends(get_settings),
+    users: UserStore = Depends(get_users),
+):
     await users.end_sessions(session.user_id)
     clear_session(response, settings)
     return {"status": "signed_out"}
