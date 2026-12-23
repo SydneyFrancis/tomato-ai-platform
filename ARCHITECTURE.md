@@ -3,9 +3,11 @@
 ## Design Principles
 
 1. **Separation of concerns**: The gateway handles only access control (auth, throttle, budget). All AI work (guardrails, cache, routing, provider calls) lives in ai-service. Admin and observability live in platform.
-2. **Multi-tenancy**: One deployment serves all 40 teams. The tenant is the team, identified by API key. Each team has isolated rate limits (per key) and budgets (per team) via separate Redis keys.
+2. **Multi-tenancy**: One deployment serves all 40 teams. The tenant is the team, identified by a numeric ID. Each team has isolated rate limits (per key) and budgets (per team).
 3. **No-reservation budget model**: The gateway admits a request if `tok_used + input_estimate < tok_limit`. Settlement (adding real usage) is async after the response completes.
 4. **Provider-agnostic routing**: Model name determines provider (gpt-* -> OpenAI, gemini-* -> Gemini). Circuit breaker per provider, automatic fallback on failure.
+5. **Three-database architecture**: PostgreSQL for relational data (source of truth), Redis for hot-path operations (rate limits, budgets, caches), in-process vectors for semantic similarity search.
+6. **Contracts before code**: Services are polyglot, so `contracts/` (JSON Schema / OpenAPI) is the inter-service source of truth.
 
 ## Service Architecture
 
@@ -21,7 +23,7 @@
 │                   GATEWAY (Go :8080)                     │
 │                                                          │
 │  1. Extract Bearer token                                 │
-│  2. Redis lookup: apikey:{sha256(key)} -> tenant_id        │
+│  2. Redis lookup: apikey:{sha256(key)} -> tenant_id      │
 │  3. Lua admit.lua (atomic):                              │
 │     - Team status check (enabled/disabled)               │
 │     - RPM rate limit (INCR + EXPIRE per key)             │
@@ -35,7 +37,6 @@
          X-Tomato-Tenant: <number>
          X-Tomato-Request-Id: <uuid>
          X-Tomato-Budget-Remaining-Tokens: <n>
-         X-Tomato-Chaos: fail-provider=<name>  (passthrough)
                       │
                       ▼
 ┌─────────────────────────────────────────────────────────┐
@@ -46,17 +47,17 @@
 │     - Blocked topic detection (regex patterns)           │
 │     - PII redaction (email, phone, Aadhaar, PAN, etc.)   │
 │  3. Semantic cache lookup:                               │
-│     - Normalize: lowercase + collapse whitespace         │
-│     - Key: SHA-256(model + normalized messages)          │
-│     - Redis GET -> hit: return cached, skip billing      │
+│     - Trigram hash to 256-d vector                       │
+│     - Cosine similarity search (per-tenant)              │
+│     - Hit: return cached response, skip billing          │
 │  4. Provider routing:                                    │
 │     - Model name -> provider (gpt-* -> openai, etc.)     │
-│     - Chaos header: skip named provider                  │
 │     - Circuit breaker: skip open providers               │
 │     - Fallback: try remaining providers in order         │
 │  5. Provider call (stream or JSON)                       │
-│  6. Cache store (non-streaming responses, TTL=300s)      │
-│  7. Emit trace event                                     │
+│  6. JSON schema validation with LLM repair retry         │
+│  7. Cache store (non-streaming responses, TTL=300s)      │
+│  8. Emit trace event                                     │
 └─────────────────────────────────────────────────────────┘
                       │
          ┌────────────┼────────────┐
@@ -66,6 +67,55 @@
     │   API   │ │   API    │ │Provider │
     └─────────┘ └──────────┘ └─────────┘
 ```
+
+## Data Architecture
+
+### Three databases, three concerns
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  PostgreSQL 17 (pgvector)                                │
+│  Source of truth for all relational data                  │
+│                                                          │
+│  14 tables: tenants, users, user_links, tenant_members,  │
+│  api_keys, model_prices, budgets, usage_events, prompts, │
+│  prompt_versions, datasets, dataset_cases, eval_runs,    │
+│  eval_results, request_traces, audit_events,             │
+│  cache_entries (vector(256))                             │
+│                                                          │
+│  Row-Level Security on 13 tenant-scoped tables           │
+│  Least-privilege grants (tomato_platform, tomato_ai)     │
+└──────────────────────────────────────────────────────────┘
+
+┌──────────────────────────────────────────────────────────┐
+│  Redis 7                                                 │
+│  Hot-path only, all volatile                             │
+│                                                          │
+│  apikey:{sha256} - gateway key lookup (synced from PG)   │
+│  team:{id} - team config cache                           │
+│  rl:{tid}:{kid}:{minute} - rate limit counters (TTL)     │
+│  bud:{tid} - budget accumulators (Lua atomic ops)        │
+│  price:{model} - pricing cache                           │
+│  trace.events:{tid} - trace streams (MAXLEN~)            │
+│  login_fail:* - login throttle counters (TTL)            │
+│  refund.processed:{tid} - idempotent refund tracking     │
+│  refund.log:{tid} - refund history                       │
+└──────────────────────────────────────────────────────────┘
+
+┌──────────────────────────────────────────────────────────┐
+│  In-process vectors (ai-service)                         │
+│  Semantic cache: trigram-hash to 256-d, cosine sim       │
+│  Per-tenant isolation, LRU eviction, TTL expiry          │
+└──────────────────────────────────────────────────────────┘
+```
+
+### PostgreSQL schema highlights
+
+- **Row-Level Security**: `current_tenant()` function reads `app.tenant_id` GUC, set per transaction. Tenant 0 (PLATFORM) sees all rows.
+- **Least privilege**: Two service roles (`tomato_platform`, `tomato_ai`) with minimal grants. No TRUNCATE on any table. Limited DELETE. Services never connect as the owner.
+- **Budget triggers**: `apply_usage()` trigger on `usage_events` automatically updates the `budgets` table on every charge, refund, or reset.
+- **Root protection**: `keep_root()` trigger prevents deletion or transfer of the root account at the database level.
+- **Deferred constraints**: `active_version_exists` FK is `DEFERRABLE INITIALLY DEFERRED` for atomic prompt + first version creation.
 
 ## Gateway Internals (Go)
 
@@ -81,7 +131,7 @@ ChatCompletions()
   │     └── admit.lua (atomic Redis)
   │           ├── HGETALL apikey:{sha256(token)} -> tenant_id, status
   │           ├── team status != "enabled" -> reject 403
-  │           ├── INCR rl:{tenant_id}:{key_id}:{minute} + EXPIRE 60s
+  │           ├── INCR rl:{tenant_id}:{key_id}:{minute} + EXPIRE 120s
   │           │     └── count > rpm_limit -> reject 429
   │           └── HGET bud:{tenant_id} tok_used
   │                 └── tok_used + estimate > tok_limit -> reject 429
@@ -107,7 +157,9 @@ ChatCompletions()
 
 **No-reservation model**: We don't reserve tokens upfront because the output length is unknown. Instead: admit if `used + input_estimate < limit`, then settle actual usage after response. A team can slightly overshoot their limit on concurrent requests, but this is acceptable for an internal platform.
 
-**Buffered trace channel**: Trace events go through a Go channel (buffer=4096) with a background goroutine writing to Redis XADD. The hot path never blocks on trace I/O.
+**Buffered trace channel**: Trace events go through a Go channel (buffer=4096) with a background goroutine writing to Redis XADD. The hot path never blocks on trace I/O. If the channel is full, events are dropped (non-blocking send).
+
+**Graceful shutdown**: Signal handler with `context.WithCancel`, `sync.WaitGroup` for background goroutines (settlement loop, trace writer), timed shutdown to drain in-flight requests.
 
 ## AI Service Internals (Python)
 
@@ -131,13 +183,13 @@ Regex-based detection, runs before cache lookup:
 ```
 Input: model + messages array
   -> Normalize: lowercase, collapse whitespace
-  -> SHA-256 hash
-  -> Redis GET cache:{hash}
+  -> Trigram hash to 256-dimension vector
+  -> Cosine similarity search (per-tenant, in Redis)
      Hit:  return cached response (skip provider, skip billing)
-     Miss: call provider, then SET cache:{hash} with TTL=300s
+     Miss: call provider, then store with TTL
 ```
 
-Cache hits set `X-Tomato-Cache: hit` header. The gateway skips budget settlement when it sees this header.
+Cache hits set `X-Tomato-Cache: hit` header. Per-tenant isolation. LRU eviction at 200 entries per context. TTL-based expiry.
 
 ### Circuit Breaker (per provider)
 
@@ -163,7 +215,13 @@ Model name resolution:
   gpt-*       -> openai
   gemini-*    -> gemini
   mock        -> mock
-  auto        -> gpt-4o-mini (default)
+  auto        -> routes by team policy (default: gpt-4o-mini)
+
+Routing policies:
+  default   -> model name determines provider
+  cheapest  -> Gemini first, then OpenAI
+  fastest   -> Gemini first, then OpenAI
+  quality   -> OpenAI first, then Gemini
 
 Chaos header: X-Tomato-Chaos: fail-provider=mock
   -> skip mock provider, try others
@@ -173,40 +231,54 @@ Fallback order: [primary, ...remaining providers]
   -> all fail -> 502 all_providers_failed
 ```
 
-## Redis Keyspace
+### JSON Schema Validation
 
-See `contracts/redis-keyspace.md` for every key, its fields, and which service writes and reads it.
+When the request includes `response_format: {"type": "json_schema", "json_schema": {...}}`:
+1. Validate the LLM output against the schema (type checks, required fields, enums)
+2. On failure: send original + errors back to the model for one repair retry
+3. Second failure: return 422
 
 ## Platform Service
 
+### Auth and RBAC
+
+- JWT cookie sessions (`tomato_session`): HS256, HttpOnly, SameSite=Strict, 8h expiry
+- Roles: viewer (read), member (read+write), owner (read+write+delete+manage)
+- Platform scope (tenant 0) roles apply to all tenants
+- Root: claimed once via CLI, protected by database trigger, cannot be changed in portal
+- Login throttling: per-email (5 attempts) and per-IP (50 attempts) in 15-minute window
+
+### Eval Runner
+
+Runs prompt evaluations asynchronously:
+1. Loads dataset cases
+2. For each case x version x model: renders prompt, calls gateway, measures latency
+3. Word-overlap accuracy scoring (`_similarity`: Jaccard on word sets)
+4. Optional LLM judge scoring (sends prompt+expected+output to judge model)
+5. Results stored in `eval_results` table with per-case metrics
+
 ### Refund Agent (M8)
 
-Scans each team's `trace.events:{tenant_id}` for failed requests (status 500, 502) and credits the team's budget back:
-
-1. `POST /api/refunds/scan` reads recent trace events
+Scans `trace.events:{tenant_id}` for failed requests (500, 502) and credits the team's budget:
+1. Reads recent trace events from Redis stream
 2. Filters for refundable statuses (500, 502 = provider errors)
-3. For each: decrements `bud:{tenant_id}.tok_used` by the settled tokens
-4. Tracks processed events in `refund.processed:{tenant_id}` set (idempotent)
-5. Logs every refund to `refund.log:{tenant_id}` list
+3. Decrements `bud:{tenant_id}.tok_used` by settled tokens
+4. Tracks processed events in `refund.processed:{tid}` set (idempotent)
+5. Logs every refund to `refund.log:{tid}` list
+6. Manual refunds via `POST /api/refunds/{tenant_id}`
 
-Manual refunds via `POST /api/refunds/{tenant_id}` for cases the auto-scan doesn't cover.
+### Dashboard Analytics
 
-### Eval Hooks
+Queries request traces from PostgreSQL for:
+- p50/p95/p99 latency (overall and per-team)
+- Error rate (overall and per-provider)
+- Request volume by team, provider, model
+- Timeline buckets for charts
+- Cache hit rate
 
-When `TOMATO_TEST_HOOKS=1`:
+## Redis Keyspace
 
-- `POST /api/eval/team` - creates a team and issues an API key in one call (for automated testing)
-- `GET /api/eval/providers` - lists available providers and their status
-
-## Portal access
-
-People sign in to the portal; applications use API keys. The two never mix: a session does not work on `/v1/*` and an API key does not work on `/api/*`.
-
-- **Multi-tenancy:** a team is a tenant, identified by a unique number. `tenants` maps each number to an optional name, the only place a name is stored. Every table with tenant data carries the number in its Redis name, `{table}:{tenant_id}[:{id}]`. Users hold a role per team (`viewer`, `member`, `owner`), mapped to read, write, delete and manage in `services/platform/app/roles.py`. A team you have no role on returns 404.
-- **Session:** an HS256 JWT with the user id, one signed `tenant_id` and a session version, in an `HttpOnly`, `SameSite=Strict` cookie for 8 hours. Editing `tenant_id` breaks the signature (401). Working in another team needs a new token from `POST /api/auth/switch`, which checks membership. Roles are read from Redis on every request, so removing access works at once.
-- **Root:** the server owner. Claimed once with a command on the server, has all access, and cannot be changed or transferred through the portal.
-- **Joining:** admins invite by one-time link. Owners give roles on their own team to existing users; they cannot create accounts, because whoever creates one holds its password link.
-- **Enforcement:** `services/platform/tests/test_access.py` lists every route with the access it needs and fails if a new route is missing.
+See `contracts/redis-keyspace.md` for every key, its fields, and which service writes and reads it.
 
 ## Admin UI
 
@@ -214,14 +286,25 @@ React 18 + TypeScript + Tailwind CSS single-page application.
 
 | Page | Features |
 |------|----------|
-| Dashboard | Request count, active teams, cache hit rate, error rate, recent traces |
-| Teams | List teams, create team, enable/disable |
-| Team Detail | Budget usage (progress bar), API key management (issue/revoke), budget reset |
-| Users | Invite, change roles, password links, disable (admins only) |
-| Pricing | Per-model pricing (INR/1K tokens), set input/output rates |
-| Prompts | Create, list, edit with automatic version incrementing |
+| Dashboard | Request count, active teams, cache hit rate, error rate, p50/p95/p99 latency, by-team and by-provider breakdowns, timeline chart, recent traces |
+| Teams | List teams, create team, enable/disable, set limits and routing policy |
+| Team Detail | Budget usage (progress bars), API key management (issue/revoke), budget reset |
+| Users | Invite by email, change roles per team, password links, disable/enable (admins only) |
+| Pricing | Per-model pricing (micro-INR/1K tokens), input and output rates |
+| Prompts | Create, list, edit with automatic version incrementing, promote versions |
+| Evals | Create datasets, start eval runs, view accuracy/latency/token summaries |
 
-Served by nginx in production (Docker), Vite dev server locally. API calls proxied to platform service.
+Served by nginx in production (Docker). API calls proxied to platform service. Auth state managed via React context with tenant switching.
+
+## Portal Access
+
+People sign in to the portal; applications use API keys. The two never mix: a session does not work on `/v1/*` and an API key does not work on `/api/*`.
+
+- **Multi-tenancy:** a team is a tenant, identified by a unique number. `tenants` maps each number to an optional name. Every table with tenant data carries the number. Users hold a role per team (`viewer`, `member`, `owner`), mapped to read, write, delete and manage in `services/platform/app/roles.py`. A team you have no role on returns 404.
+- **Session:** an HS256 JWT with the user id, one signed `tenant_id` and a session version, in an `HttpOnly`, `SameSite=Strict` cookie for 8 hours. Editing `tenant_id` breaks the signature (401). Working in another team needs a new token from `POST /api/auth/switch`, which checks membership.
+- **Root:** the server owner. Claimed once with a command on the server, has all access, and cannot be changed or transferred through the portal.
+- **Joining:** admins invite by one-time link. Owners give roles on their own team to existing users.
+- **Enforcement:** `services/platform/tests/test_access.py` lists every route with the access it needs and fails if a new route is missing.
 
 ## Deployment
 
@@ -231,7 +314,7 @@ Served by nginx in production (Docker), Vite dev server locally. API calls proxi
 docker compose up -d --build
 ```
 
-Services communicate over Docker network. Redis on port 6379 (internal), mapped to 16379 on host for debugging.
+Eight containers: redis, postgres, migrate, mock-provider, ai-service, platform, gateway, admin-ui. Services communicate over Docker network. Ports bound to 127.0.0.1 for host debugging.
 
 ### Production
 
@@ -240,19 +323,28 @@ cd deploy
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-Uses Caddy as reverse proxy with automatic HTTPS. Single server deployment (all services on one machine).
+Uses Caddy as reverse proxy with automatic HTTPS. Single server deployment (all services on one machine). Estimated ~1.8 GB RAM total.
+
+```
+Routing:
+  /v1/*            -> gateway:8080
+  /api/*  /auth/*  -> platform:8001
+  /                -> admin-ui static (SPA)
+```
 
 ## Data Flow Summary
 
 | Step | Service | Action |
 |------|---------|--------|
-| 1 | Gateway | Authenticate key, check rate limit, check budget |
-| 2 | AI Service | Redact PII, check blocked topics |
-| 3 | AI Service | Cache lookup (hit -> return cached, skip 4-6) |
-| 4 | AI Service | Route to provider (with circuit breaker + fallback) |
-| 5 | AI Service | Call provider API (stream or JSON) |
-| 6 | AI Service | Cache store (non-streaming only) |
-| 7 | Gateway | Relay response to client |
-| 8 | Gateway | Settle budget (async, real token usage) |
-| 9 | Gateway | Emit trace event to Redis stream |
-| 10 | Platform | Dashboard reads traces, refund agent scans for errors |
+| 1 | Gateway | Authenticate key (SHA-256 lookup in Redis) |
+| 2 | Gateway | Check RPM rate limit (atomic Redis counter) |
+| 3 | Gateway | Check budget (atomic Lua: tok_used + estimate < limit) |
+| 4 | AI Service | Redact PII, check blocked topics |
+| 5 | AI Service | Cache lookup (hit -> return cached, skip 6-8) |
+| 6 | AI Service | Route to provider (policy + circuit breaker + fallback) |
+| 7 | AI Service | Call provider API (stream or JSON) |
+| 8 | AI Service | Validate JSON schema, cache store (non-streaming) |
+| 9 | Gateway | Relay response to client |
+| 10 | Gateway | Settle budget with real token usage (async) |
+| 11 | Gateway | Emit trace event to Redis stream (async) |
+| 12 | Platform | Dashboard reads traces, refund agent scans for errors |

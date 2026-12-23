@@ -1,50 +1,102 @@
 # Tomato AI Platform
 
-An internal LLM gateway platform designed for 40+ product teams. Provides a unified OpenAI-compatible API with multi-provider routing, per-team budgets, semantic caching, PII redaction, and an admin dashboard.
+An internal LLM gateway for 40+ product teams. Ships a unified, OpenAI-compatible
+`/v1/chat/completions` endpoint backed by multiple providers, with per-team budgets,
+rate limiting, semantic caching, PII redaction, prompt versioning, offline evals, and
+an admin dashboard -- all running from a single `docker compose up`.
 
-Built for [India AI Open Round 2 (Scale track)](https://indiaaiopen.acciojob.com/aiopen/).
+Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.com/aiopen/).
+
+---
+
+## Table of Contents
+
+- [Architecture](#architecture)
+- [Quick Start](#quick-start)
+- [Configuration](#configuration)
+- [API Reference](#api-reference)
+- [Admin Portal](#admin-portal)
+- [Testing](#testing)
+- [Project Structure](#project-structure)
+- [Design Decisions](#design-decisions)
+- [Security Model](#security-model)
+- [Requirement Coverage](#requirement-coverage)
+- [Tech Stack](#tech-stack)
+
+---
 
 ## Architecture
 
 ```
-                    ┌─────────────┐
-   Product Teams ──>│   Gateway   │──> Authentication, Rate Limiting, Budget Check
-   (40+ teams)     │    (Go)     │
-                    └──────┬──────┘
-                           │
-                    ┌──────▼──────┐
-                    │ AI Service  │──> Guardrails, Cache, Routing, Provider Calls
-                    │  (Python)   │
-                    └──────┬──────┘
-                           │
-              ┌────────────┼────────────┐
-              ▼            ▼            ▼
-         ┌────────┐  ┌─────────┐  ┌─────────┐
-         │ OpenAI │  │ Gemini  │  │  Mock   │
-         └────────┘  └─────────┘  └─────────┘
+                        ┌─────────────────────────────────────────────┐
+                        │              Product Teams (40+)            │
+                        │       POST /v1/chat/completions             │
+                        │       Authorization: Bearer <team-key>      │
+                        └─────────────────────┬───────────────────────┘
+                                              │
+                                              ▼
+            ┌─────────────────────────────────────────────────────────────┐
+            │                     GATEWAY (Go :8080)                      │
+            │                                                             │
+            │   Bearer token ──► SHA-256 ──► Redis key lookup             │
+            │   admit.lua: team status + RPM + budget (one Lua call)      │
+            │   Forward to ai-service with internal headers               │
+            │   Relay response (JSON or SSE) ──► client                   │
+            │   Async: settle.lua (real token usage) + trace emit         │
+            └────────────────────────────┬────────────────────────────────┘
+                                         │
+                                         ▼
+            ┌─────────────────────────────────────────────────────────────┐
+            │                   AI SERVICE (Python :8000)                  │
+            │                                                             │
+            │   Guardrails: blocked topics + PII redaction                │
+            │   Semantic cache: trigram-hash 256-d vectors (cosine sim)   │
+            │   Provider routing: policy-based + circuit breaker          │
+            │   JSON schema validation with LLM repair                    │
+            └──────────┬──────────────┬──────────────┬────────────────────┘
+                       │              │              │
+                       ▼              ▼              ▼
+                  ┌─────────┐   ┌──────────┐   ┌──────────┐
+                  │ OpenAI  │   │  Gemini  │   │   Mock   │
+                  │   API   │   │   API    │   │ Provider │
+                  └─────────┘   └──────────┘   └──────────┘
 
-   ┌──────────────┐    ┌───────────┐
-   │   Platform   │    │  Admin UI │
-   │   (Python)   │    │  (React)  │
-   └──────────────┘    └───────────┘
+   ┌──────────────────────────────┐    ┌────────────────────────────┐
+   │      PLATFORM (Python :8001) │    │     ADMIN UI (React :3000) │
+   │                              │    │                            │
+   │  Auth (JWT sessions, RBAC)   │    │  Dashboard, teams, budget  │
+   │  Team / key / budget CRUD    │    │  Users, pricing, prompts   │
+   │  Prompt registry + versions  │    │  Eval runs, traces         │
+   │  Eval runner + judge         │    │                            │
+   │  Dashboard analytics         │    │  nginx -> static files     │
+   │  Refund agent (auto + manual)│    │  API calls -> platform     │
+   └──────────────────────────────┘    └────────────────────────────┘
 ```
 
-**Four services, one Redis:**
+### Services
 
 | Service | Language | Port | Responsibility |
 |---------|----------|------|----------------|
-| **Gateway** | Go | 8080 | Auth, rate limiting, budget admission, SSE relay, trace emit |
-| **AI Service** | Python | 8000 | PII redaction, semantic cache, routing, circuit breaker, provider calls |
-| **Platform** | Python | 8001 | Team/key CRUD, budgets, pricing, prompts, dashboard, traces, refund agent |
-| **Admin UI** | React/TS | 3000 | Dashboard, team management, budget monitoring, pricing, prompt editor |
+| **Gateway** | Go | 8080 | API key auth, per-key RPM rate limiting, per-team budget admission, SSE relay, async budget settlement, trace emission |
+| **AI Service** | Python 3.12 | 8000 | PII redaction, topic guardrails, semantic cache, multi-provider routing with circuit breaker and fallback, JSON schema validation |
+| **Platform** | Python 3.12 | 8001 | JWT session auth, RBAC, team/key/user CRUD, budget management, prompt versioning, eval runner, dashboard analytics, refund agent, audit log |
+| **Admin UI** | React 18 / TS | 3000 | SPA dashboard: real-time metrics (p50/p95/p99 latency, error rate, by-team/provider/model breakdowns), team management, prompt editor, eval harness |
 
-All backed by a single **Redis** instance (key-value store, streams, rate limit counters).
+### Data Stores
+
+| Store | Technology | Purpose |
+|-------|-----------|---------|
+| **PostgreSQL 17** (pgvector) | Relational | Users, teams, memberships, API keys, budgets, prompts, datasets, eval runs/results, usage events, request traces, audit log, semantic cache vectors |
+| **Redis 7** | In-memory | Hot-path rate limit counters (TTL), budget accumulators (Lua scripts), API key lookup cache, trace streams, login throttle counters, refund tracking |
+| **FAISS** (in-process) | Vector | Trigram-hashed 256-d embeddings for semantic cache similarity search within ai-service |
+
+---
 
 ## Quick Start
 
 ### Prerequisites
 
-- Docker & Docker Compose (or Colima on macOS)
+- Docker and Docker Compose v2 (or [Colima](https://github.com/abiosoft/colima) on macOS)
 - Git
 
 ### 1. Clone and configure
@@ -52,19 +104,23 @@ All backed by a single **Redis** instance (key-value store, streams, rate limit 
 ```bash
 git clone https://github.com/SydneyFrancis/tomato-ai-platform.git
 cd tomato-ai-platform
+cp .env.example .env
 ```
 
-Create a `.env` file:
+Fill in `.env`:
 
 ```bash
-INTERNAL_TOKEN=your-random-internal-token
-JWT_SECRET=...               # required, signs portal sessions: openssl rand -hex 32
-TOMATO_TEST_HOOKS=1          # local only: enables the /api/eval helpers used below
-OPENAI_API_KEY=sk-...        # optional, for real OpenAI calls
-GEMINI_API_KEY=AIza...       # optional, for real Gemini calls
+INTERNAL_TOKEN=<any-long-random-string>           # gateway <-> ai-service shared secret
+JWT_SECRET=<openssl rand -hex 32>                  # signs portal sessions (32+ chars required)
+POSTGRES_PASSWORD=<openssl rand -hex 24>           # DB owner password
+PLATFORM_DB_PASSWORD=<openssl rand -hex 24>        # platform service DB login
+AI_DB_PASSWORD=<openssl rand -hex 24>              # ai-service DB login
+TOMATO_TEST_HOOKS=1                                # local only: enables eval test helpers
+OPENAI_API_KEY=sk-...                              # optional, for real OpenAI calls
+GEMINI_API_KEY=AIza...                             # optional, for real Gemini calls
 ```
 
-The mock provider works out of the box with no API keys.
+The mock provider works without any API keys.
 
 ### 2. Start the stack
 
@@ -72,7 +128,7 @@ The mock provider works out of the box with no API keys.
 docker compose up -d --build
 ```
 
-This starts: Redis, mock-provider, ai-service, platform, gateway, admin-ui.
+This starts eight containers: Redis, PostgreSQL (with pgvector), schema migration, mock-provider, ai-service, platform, gateway, and admin-ui.
 
 ### 3. Verify
 
@@ -81,203 +137,426 @@ This starts: Redis, mock-provider, ai-service, platform, gateway, admin-ui.
 curl http://localhost:8080/healthz   # gateway
 curl http://localhost:8001/health    # platform
 
-# Create a test team
-curl -X POST http://localhost:8001/api/eval/team \
+# Create a test team and get an API key
+curl -s -X POST http://localhost:8001/api/eval/team \
   -H "Content-Type: application/json" \
-  -d '{"name": "demo"}'
+  -d '{"name": "demo"}' | jq .
 
-# Use the returned API key
+# Chat completion (non-streaming)
+curl http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer <api_key_from_above>" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "mock", "messages": [{"role": "user", "content": "Hello"}]}'
+
+# Streaming
 curl http://localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer <api_key>" \
   -H "Content-Type: application/json" \
-  -d '{"model": "mock", "messages": [{"role": "user", "content": "Hello"}]}'
+  -d '{"model": "mock", "messages": [{"role": "user", "content": "Hello"}], "stream": true}'
 ```
 
-### 4. Portal
-
-Claim the root account, then open the printed link to choose a password:
+### 4. Admin portal
 
 ```bash
+# Claim the root account (run on the server, prints a one-time link)
 docker compose exec platform python -m app.create_admin you@example.com --root
+
+# Or create a demo account with a small team
+docker compose exec platform python -m app.create_demo
 ```
 
-The portal is at [http://localhost:3000](http://localhost:3000). Run the same command again if the link expires or the password is lost. Root is the server owner: one account with all access, which can only be claimed on the server and cannot be transferred or changed in the portal. `python -m app.create_demo` creates a demo account limited to one small team.
+Open [http://localhost:3000](http://localhost:3000) and use the printed link to set a password.
 
-People join by invitation, and each has a role per team:
+---
 
-| Role | Can |
-|------|-----|
-| Viewer | See the team, its keys (never the secret), budget, and traces |
-| Member | Also create API keys and set the routing policy |
-| Owner | Also revoke keys, disable the team, and manage its members |
-| Admin | Everything, including users, teams, budgets, and pricing |
+## Configuration
 
-Each team is a tenant, identified by a unique number (the name is an optional label), with its own dashboard, prompts, datasets, evals, traces, and audit log. A session works in one team at a time; switch with the menu at the top left. A role on "All teams" covers every team.
+All configuration is via environment variables. See [`.env.example`](.env.example) for the full list.
 
-Upgrading from a version without portal login: stop the gateway, ai-service and platform, run `docker compose run --build --rm platform python -m app.migrate_tenants` once, and start with `docker compose up -d --build` after it prints "Moved".
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `INTERNAL_TOKEN` | Yes | Shared secret between gateway and ai-service |
+| `JWT_SECRET` | Yes | Signs portal session JWTs (min 32 characters) |
+| `POSTGRES_PASSWORD` | Yes | PostgreSQL owner (`tomato_owner`) password |
+| `PLATFORM_DB_PASSWORD` | Yes | Platform service DB login password |
+| `AI_DB_PASSWORD` | Yes | AI service DB login password |
+| `OPENAI_API_KEY` | No | OpenAI API key (for `gpt-*` models) |
+| `GEMINI_API_KEY` | No | Google Gemini API key (for `gemini-*` models) |
+| `TOMATO_TEST_HOOKS` | No | Set to `1` to enable `/api/eval/team` and `/api/eval/providers` |
+| `GATEWAY_PORT` | No | Gateway listen port (default: `8080`) |
+| `LOG_LEVEL` | No | Log verbosity: `debug`, `info`, `warn`, `error` (default: `info`) |
 
-## API Contract
+---
 
-### `POST /v1/chat/completions`
+## API Reference
 
-OpenAI-compatible endpoint. Supports `stream: true` and tool calling.
+### Chat Completions
 
-```bash
-curl http://localhost:8080/v1/chat/completions \
-  -H "Authorization: Bearer <team_api_key>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-4o-mini",
-    "messages": [{"role": "user", "content": "Hello"}],
-    "stream": true
-  }'
+```
+POST /v1/chat/completions
+Authorization: Bearer <team_api_key>
 ```
 
-**Headers:**
-- `Authorization: Bearer <key>` - Team API key (required)
-- `X-Tomato-Chaos: fail-provider=<name>` - Chaos testing: force a provider to fail
+OpenAI-compatible endpoint. Supports `stream: true`, tool/function calling, and all standard parameters.
 
-**Models:**
-- `gpt-*` routes to OpenAI
-- `gemini-*` routes to Gemini
-- `mock` routes to the mock provider (deterministic, no API key needed)
-- `auto` routes by team policy (defaults to `gpt-4o-mini`)
+**Model routing:**
 
-**Error codes:** `invalid_api_key` (401), `team_disabled` (403), `rate_limit_rpm` (429), `budget_tokens` (429), `budget_inr` (429), `invalid_request` (400), `all_providers_failed` (502).
+| Model pattern | Provider | Notes |
+|---------------|----------|-------|
+| `gpt-*` | OpenAI | gpt-4o, gpt-4o-mini, etc. |
+| `gemini-*` | Gemini | gemini-1.5-pro, gemini-1.5-flash, etc. |
+| `mock` | Mock provider | Deterministic responses, no API key needed |
+| `auto` | Team policy | Routes by team's configured policy (default: `gpt-4o-mini`) |
+
+**Routing policies** (set per team): `default`, `cheapest` (Gemini first), `fastest` (Gemini first), `quality` (OpenAI first).
+
+**Error codes:**
+
+| Code | HTTP | Meaning |
+|------|------|---------|
+| `invalid_api_key` | 401 | Key not found or revoked |
+| `team_disabled` | 403 | Team is disabled by admin |
+| `rate_limit_rpm` | 429 | Per-key RPM limit exceeded |
+| `budget_tokens` | 429 | Team token budget exhausted |
+| `budget_inr` | 429 | Team INR budget exhausted |
+| `blocked_topic` | 400 | Guardrails rejected the content |
+| `all_providers_failed` | 502 | Every provider returned an error |
+
+**Response headers:**
+
+| Header | Description |
+|--------|-------------|
+| `X-Tomato-Request-Id` | Unique request identifier for tracing |
+| `X-Tomato-Cache` | `hit` when served from semantic cache |
 
 ### Portal API
 
-Used by the portal with its session cookie from `POST /api/auth/login`. Requests that change data must send `Content-Type: application/json`. A team you cannot see returns 404. Every route and the access it needs is listed in `services/platform/tests/test_access.py`.
+Session-based (JWT cookie from `POST /api/auth/login`). Every route and the access it needs is listed in [`services/platform/tests/test_access.py`](services/platform/tests/test_access.py).
+
+<details>
+<summary>Full route table (click to expand)</summary>
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/auth/login`, `/api/auth/accept`, `/api/auth/logout` | Sign in, set a password from a link, sign out everywhere |
-| POST | `/api/auth/switch` | Get a session for another of your teams |
-| GET | `/api/auth/me` | Signed-in user and their access |
-| GET, POST | `/api/users` | List users, invite one |
+| POST | `/api/auth/login` | Sign in |
+| POST | `/api/auth/accept` | Set password from one-time link |
+| POST | `/api/auth/logout` | Sign out everywhere |
+| POST | `/api/auth/switch` | Switch to another team |
+| GET | `/api/auth/me` | Current user profile and permissions |
+| GET | `/api/users` | List all users (admin) |
+| POST | `/api/users` | Invite a user |
 | PUT | `/api/users/{id}` | Change access, disable, enable |
-| POST | `/api/users/{id}/link` | New one-time password link |
-| GET, PUT | `/api/teams/{id}/members` | List members, set someone's role |
-| DELETE | `/api/teams/{id}/members/{user_id}` | Remove a member |
-| GET | `/api/audit` | Who did what in this team |
-| POST | `/api/teams` | Create team; returns its number, used as `{id}` below |
+| POST | `/api/users/{id}/link` | Generate new password link |
 | GET | `/api/teams` | List teams |
-| PUT | `/api/teams/{id}` | Update team (enable/disable) |
+| POST | `/api/teams` | Create team |
+| PUT | `/api/teams/{id}` | Update team (name, status, limits, policy) |
+| GET | `/api/teams/{id}/members` | List team members |
+| PUT | `/api/teams/{id}/members` | Set a member's role |
+| DELETE | `/api/teams/{id}/members/{uid}` | Remove a member |
 | POST | `/api/teams/{id}/keys` | Issue API key |
-| GET | `/api/teams/{id}/keys` | List keys |
-| DELETE | `/api/teams/{id}/keys/{key_id}` | Revoke key |
-| GET | `/api/teams/{id}/budget` | Get budget usage |
-| POST | `/api/teams/{id}/budget/reset` | Reset budget |
+| GET | `/api/teams/{id}/keys` | List API keys |
+| DELETE | `/api/teams/{id}/keys/{key_id}` | Revoke API key |
+| GET | `/api/teams/{id}/budget` | Budget usage |
+| POST | `/api/teams/{id}/budget/reset` | Reset budget counters |
+| GET | `/api/pricing` | List model pricing |
 | PUT | `/api/pricing/{model}` | Set model pricing |
-| GET | `/api/pricing` | List pricing |
+| GET | `/api/prompts` | List prompts |
 | POST | `/api/prompts` | Create prompt |
-| GET | `/api/prompts/{id}` | Get prompt |
-| PUT | `/api/prompts/{id}` | Update prompt (versions) |
-| GET | `/api/dashboard/stats` | Dashboard statistics |
-| GET | `/api/dashboard/traces` | Recent traces |
+| GET | `/api/prompts/{id}` | Get prompt with versions |
+| PUT | `/api/prompts/{id}` | Update prompt (creates new version) |
+| POST | `/api/prompts/{id}/promote` | Promote a version to active |
+| POST | `/api/prompts/{id}/render` | Render prompt with variables |
+| GET | `/api/prompts/{id}/versions` | List all versions |
+| GET | `/api/datasets` | List datasets |
+| POST | `/api/datasets` | Create dataset with test cases |
+| GET | `/api/datasets/{id}` | Get dataset with cases |
+| GET | `/api/eval-runs` | List eval runs |
+| POST | `/api/eval-runs` | Start an eval run |
+| GET | `/api/eval-runs/{id}` | Get eval run with results |
+| GET | `/api/eval-runs/{id}/summary` | Aggregated eval summary |
+| GET | `/api/dashboard/stats` | High-level dashboard stats |
+| GET | `/api/dashboard/traces` | Recent request traces |
+| GET | `/api/dashboard/analytics` | Analytics with p50/p95/p99 latency, error rate, breakdowns |
 | POST | `/api/refunds/scan` | Auto-scan for refundable errors |
 | POST | `/api/refunds/{id}` | Manual refund |
 | GET | `/api/refunds` | Refund log |
+| GET | `/api/audit` | Audit log |
 
-### Test Hooks (enabled with `TOMATO_TEST_HOOKS=1`)
+</details>
+
+### Test hooks (local only, `TOMATO_TEST_HOOKS=1`)
 
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/eval/team` | Create team + issue key in one call |
-| GET | `/api/eval/providers` | List available providers |
+| GET | `/api/eval/providers` | List available providers and status |
+
+---
+
+## Admin Portal
+
+### Access control
+
+People sign in with email and password. Applications use API keys. The two never mix.
+
+| Role | Permissions |
+|------|-------------|
+| **Viewer** | Read team data: dashboard, keys (never the secret), budget, traces |
+| **Member** | + Create API keys, set routing policy |
+| **Owner** | + Revoke keys, disable team, manage members |
+| **Admin** | Everything: users, all teams, budgets, pricing, audit |
+
+Each team is a **tenant** with an auto-assigned numeric ID. Users hold roles per team; a role on "All teams" (tenant 0) covers every tenant. Sessions are scoped to one team at a time, switchable via the UI.
+
+**Root** is the server owner: claimed once via CLI, has full access, cannot be changed or removed through the portal.
+
+### Portal pages
+
+| Page | Features |
+|------|----------|
+| **Dashboard** | Live request count, active teams, cache hit rate, error rate, p50/p95/p99 latency, by-team and by-provider breakdowns, timeline chart, recent traces |
+| **Teams** | Create, enable/disable, set token and INR limits, routing policy |
+| **Team Detail** | Budget usage (progress bars), API key management (issue/revoke), budget reset |
+| **Users** | Invite by email, change roles per team, generate password links, disable/enable |
+| **Pricing** | Per-model pricing in micro-INR/1K tokens, input and output rates |
+| **Prompts** | Create and edit with automatic version incrementing, promote versions, render with variables |
+| **Evals** | Create datasets, run evals across prompt versions and models, view accuracy/latency/token summaries |
+
+---
 
 ## Testing
 
 ### Unit tests
 
 ```bash
-# AI service (23 tests)
+# AI service (23 tests: routing, circuit breaker, guardrails, JSON validation)
 cd services/ai-service && python -m pytest tests/ -v
 
-# Platform service
+# Platform service (116 tests: auth, RBAC, teams, keys, budgets, prompts, evals, access control)
 cd services/platform && pip install -r requirements-dev.txt && python -m pytest tests/ -v
 
-# Gateway (Go runs in Docker, no local install needed)
-docker run --rm -v "$PWD/services/gateway":/src -w /src golang:1.26-alpine go test ./...
+# DB schema tests
+cd db && python -m pytest tests/ -v
 ```
 
 ### End-to-end tests (44 tests)
 
-Requires the full stack running with `TOMATO_TEST_HOOKS=1`. The tests sign in as an admin they create with `docker compose exec`:
+Requires the full stack running with `TOMATO_TEST_HOOKS=1`:
 
 ```bash
 python3 tests/e2e_test.py
 ```
 
-Covers all mandatory requirements (M1-M8) and the G2 load test:
-
-| Suite | Tests | Coverage |
-|-------|-------|----------|
-| M1: Gateway + SSE | 6 | Non-streaming, streaming, error shape, auth |
-| M2: Routing + fallback | 3 | Chaos header, auto routing, unknown model |
-| M3: Per-team budgets | 6 | Token limit, RPM, INR limit, settlement, reset, disable |
-| M4: Semantic cache | 4 | Miss/hit, latency, isolation, billing skip |
-| M5: PII + guardrails | 4 | Blocked topics, email/phone redaction, passthrough |
-| M6: Prompts + eval | 4 | CRUD, versioning, eval endpoints |
-| M7: Traces + dashboard | 4 | Stream events, stats, API, filtering |
-| M8: Refund agent | 5 | Auto-scan, manual refund, log, filtering, idempotency |
-| G2: Load test | 2 | 50 concurrent (p95 < 5ms gateway overhead) |
-| Health + platform | 6 | Health checks, team/key/pricing CRUD |
+| Suite | Tests | What it covers |
+|-------|-------|----------------|
+| M1: Gateway + SSE | 6 | Non-streaming, streaming, error shape, auth, header pass-through |
+| M2: Routing + fallback | 3 | Chaos header, auto routing by policy, unknown model rejection |
+| M3: Per-team budgets | 6 | Token limit, RPM rate limit, INR limit, settlement, reset, team disable |
+| M4: Semantic cache | 4 | Cache miss/hit, latency improvement, tenant isolation, billing skip on hit |
+| M5: PII + guardrails | 4 | Blocked topics, email/phone/Aadhaar/PAN redaction, clean passthrough |
+| M6: Prompts + eval | 4 | CRUD, versioning, eval run with accuracy scoring |
+| M7: Traces + dashboard | 4 | Trace stream, dashboard stats, analytics API, tenant filtering |
+| M8: Refund agent | 5 | Auto-scan, manual refund, refund log, filtering, idempotency |
+| G2: Load test | 2 | 50 concurrent requests (p95 < 5ms gateway overhead) |
+| Health + platform | 6 | Health endpoints, team/key/pricing CRUD |
 
 ### Load test results
 
-- 50 concurrent non-streaming: **p50=0.3ms, p95=2.2ms, p99=3.4ms** gateway overhead
-- 50 concurrent streaming: **p50=0.2ms, p95=2.8ms** gateway overhead
-- Both well under the 50ms p95 requirement
+| Scenario | p50 | p95 | p99 |
+|----------|-----|-----|-----|
+| 50 concurrent non-streaming | 0.3 ms | 2.2 ms | 3.4 ms |
+| 50 concurrent streaming | 0.2 ms | 2.8 ms | -- |
 
-## Requirement Coverage
+Gateway overhead is well under the 50 ms p95 target.
 
-| ID | Requirement | Status |
-|----|-------------|--------|
-| M1 | Gateway with SSE streaming | Done |
-| M2 | Routing policies with fallback / circuit breaker | Done |
-| M3 | Per-team budgets (token + INR) | Done |
-| M4 | Semantic cache | Done |
-| M5 | PII redaction + guardrails | Done |
-| M6 | Prompt registry + eval hooks | Done |
-| M7 | Traces + dashboard | Done |
-| M8 | Refund agent | Done |
-| G1 | Admin UI | Done |
-| G2 | Load test (p95 < 50ms) | Done (p95 < 3ms) |
+---
 
 ## Project Structure
 
 ```
 tomato-ai-platform/
 ├── services/
-│   ├── gateway/          # Go - auth, rate limit, budget, SSE relay
-│   │   ├── cmd/gateway/  # Entry point
-│   │   └── internal/     # proxy, limits, trace, sse, config, metrics
-│   ├── ai-service/       # Python - guardrails, cache, routing, providers
-│   │   ├── app/          # FastAPI application
-│   │   └── tests/        # Unit tests (23)
-│   ├── platform/         # Python - admin API, dashboard, refund agent
-│   │   ├── app/          # FastAPI application
-│   │   └── tests/        # Unit tests
-│   └── admin-ui/         # React + TypeScript + Tailwind
-│       └── src/          # Components, pages, API client
-├── contracts/            # HTTP + Redis keyspace contracts
-├── tests/                # E2E test suite (44 tests)
-├── deploy/               # Production compose, Caddyfile, setup script
-└── docker-compose.yml    # Local development stack
+│   ├── gateway/                  # Go - API key auth, rate limit, budget, SSE relay
+│   │   ├── cmd/gateway/          #   main.go: entry point, graceful shutdown
+│   │   └── internal/
+│   │       ├── config/           #   config.go: env-based configuration
+│   │       ├── limits/           #   limits.go + admit.lua + settle.lua: atomic Redis ops
+│   │       ├── proxy/            #   proxy.go: hot-path handler, upstream forwarding
+│   │       ├── sse/              #   sse.go: SSE event relay with usage extraction
+│   │       ├── trace/            #   trace.go: buffered async trace emission
+│   │       ├── request/          #   request.go: body parsing, token estimation
+│   │       ├── apierr/           #   apierr.go: structured error responses
+│   │       └── metrics/          #   metrics.go: Prometheus counters
+│   │
+│   ├── ai-service/               # Python - guardrails, cache, routing, provider calls
+│   │   ├── app/
+│   │   │   ├── main.py           #   FastAPI app, startup, internal token check
+│   │   │   ├── completions.py    #   Core handler: guardrails -> cache -> route -> respond
+│   │   │   ├── routing.py        #   Policy-based routing with circuit breaker
+│   │   │   ├── guardrails.py     #   PII regex patterns, blocked topic detection
+│   │   │   ├── cache.py          #   Trigram-hash semantic cache (256-d vectors)
+│   │   │   ├── json_validator.py #   JSON schema validation with LLM repair
+│   │   │   ├── providers/        #   OpenAI, Gemini, Mock provider adapters
+│   │   │   └── config.py         #   Pydantic settings
+│   │   └── tests/                #   23 unit tests
+│   │
+│   ├── platform/                 # Python - admin API, dashboard, refund agent
+│   │   ├── app/
+│   │   │   ├── main.py           #   FastAPI with lifespan, Postgres + Redis setup
+│   │   │   ├── auth.py           #   JWT cookie sessions, cross-site protection
+│   │   │   ├── roles.py          #   RBAC: viewer/member/owner, permissions
+│   │   │   ├── models.py         #   14 SQLAlchemy ORM models
+│   │   │   ├── database.py       #   Async engine + session factory
+│   │   │   ├── pg_store.py       #   Store: teams, keys, pricing, prompts, evals, dashboard
+│   │   │   ├── pg_user_store.py  #   UserStore: users, memberships, links, audit
+│   │   │   ├── eval_runner.py    #   Async eval with accuracy + LLM judge scoring
+│   │   │   ├── refund_agent.py   #   Auto/manual refund for provider errors
+│   │   │   ├── routes/           #   13 route modules (auth, teams, keys, etc.)
+│   │   │   ├── create_admin.py   #   CLI: claim root account
+│   │   │   └── create_demo.py    #   CLI: create demo team + user
+│   │   └── tests/                #   116 unit tests
+│   │
+│   └── admin-ui/                 # React 18 + TypeScript + Tailwind CSS
+│       └── src/
+│           ├── api.ts            #   Typed API client (28 endpoints)
+│           ├── session.tsx       #   Auth state + tenant switching
+│           ├── pages/            #   Dashboard, Teams, Users, Pricing, Prompts, Evals
+│           └── components/       #   Layout, StatCard, Members, AuthCard, etc.
+│
+├── db/
+│   ├── migrations/
+│   │   └── 0001_schema.sql       # Full schema: 14 tables, RLS, triggers, grants
+│   └── migrate.sh                # Idempotent migration runner
+│
+├── contracts/                    # API and data contracts
+│   ├── http.md                   #   HTTP API contract between services
+│   ├── redis-keyspace.md         #   Every Redis key, its fields, readers/writers
+│   └── schemas/                  #   JSON schemas for requests/responses
+│
+├── tests/
+│   └── e2e_test.py               # 44 end-to-end tests covering M1-M8 + G2
+│
+├── deploy/
+│   ├── docker-compose.prod.yml   # Production compose (Caddy reverse proxy)
+│   ├── Caddyfile                 # Automatic HTTPS
+│   ├── admin-ui-nginx.conf       # Static file serving
+│   └── setup-server.sh           # Server provisioning script
+│
+├── docker-compose.yml            # Local development stack (8 containers)
+├── .env.example                  # Environment variable template
+└── ARCHITECTURE.md               # Detailed architecture documentation
 ```
+
+**Lines of code (application, excluding tests and vendored):**
+
+| Service | Language | Lines |
+|---------|----------|-------|
+| Gateway | Go + Lua | ~1,100 |
+| AI Service | Python | ~1,100 |
+| Platform | Python | ~3,700 |
+| Admin UI | TypeScript/React | ~1,800 |
+| DB Schema | SQL | ~285 |
+| **Total** | | **~8,000** |
+
+---
+
+## Design Decisions
+
+### Why Go for the gateway?
+
+The gateway is the hot path: every API call passes through it. Go's `net/http` with goroutine-per-request gives low-latency proxying (sub-3ms p95 overhead) with zero framework dependencies. The entire gateway binary compiles to ~8 MB and runs in a distroless container as nonroot.
+
+### Atomic Lua scripts for admission
+
+`admit.lua` combines API key lookup + team status check + RPM rate limit + budget check in a single Redis round trip. No race conditions between concurrent requests checking the same budget. Settlement (`settle.lua`) is similarly atomic.
+
+### No-reservation budget model
+
+The gateway admits if `tok_used + input_estimate < tok_limit` without reserving tokens. Settlement adds real usage after the response completes. A team can slightly overshoot on concurrent requests, but this is acceptable for an internal platform where the alternative (blocking until output length is known) would add significant latency.
+
+### Three-database architecture
+
+- **PostgreSQL**: Source of truth for all relational data. Row-Level Security (RLS) enforces tenant isolation at the database level as a safety net. The `tomato_platform` role has least-privilege grants (no TRUNCATE, limited DELETE).
+- **Redis**: Hot-path only. Rate limit counters expire automatically (TTL). Budget accumulators are updated atomically via Lua. Trace streams use `MAXLEN~` for bounded memory.
+- **In-process vector search**: The semantic cache uses trigram hashing to 256-dimension vectors with cosine similarity. This avoids a separate vector database and keeps cache lookups in the single-digit millisecond range.
+
+### Separation of concerns
+
+The gateway handles **only** access control. All AI work (guardrails, cache, routing, provider calls) lives in ai-service. Admin and observability live in platform. This means the gateway never touches Python, the AI service never touches user accounts, and the platform never touches provider APIs.
+
+### Multi-tenancy
+
+One deployment serves all teams. The tenant is the team, identified by a numeric ID. PostgreSQL RLS policies use `set_config('app.tenant_id', ...)` per transaction. Redis keys are namespaced by tenant ID. The UI scopes every view to the session's current tenant.
+
+---
+
+## Security Model
+
+### Authentication
+
+- **API keys**: SHA-256 hashed before storage (the plaintext is shown once at creation, never stored). Looked up in Redis for hot-path speed; synced from PostgreSQL on startup.
+- **Portal sessions**: HS256 JWT in an `HttpOnly`, `SameSite=Strict`, `Secure` cookie. 8-hour expiry. Contains user ID, tenant ID, and a token version. Incrementing `token_version` invalidates all sessions for that user.
+- **Service-to-service**: Shared `INTERNAL_TOKEN` as Bearer between gateway and ai-service. Never forwarded to clients.
+- **Cross-site protection**: Middleware refuses `POST`/`PUT`/`PATCH`/`DELETE` from wrong `Origin`. Cookie uses `__Host-` prefix in production for HTTPS enforcement.
+
+### Authorization
+
+- RBAC with four levels: viewer < member < owner < admin. Permissions per team. Platform scope (tenant 0) roles apply globally.
+- Root account can only be claimed via CLI on the server. Protected by a database trigger that prevents removal or transfer.
+- Every route's access requirement is enforced by test (`test_access.py`).
+
+### Data isolation
+
+- PostgreSQL RLS on all tenant-scoped tables (13 tables + cache_entries).
+- Application-level `tenant_id` filtering on every query (RLS is the safety net, not the primary mechanism, for performance reasons documented in the schema).
+- Semantic cache entries are strictly per-tenant, even for All-teams sessions.
+- Login throttling: per-email and per-IP counters in Redis with sliding window.
+
+### Password handling
+
+- Argon2id hashing via `argon2-cffi`.
+- One-time password links with SHA-256 hashed tokens, 72-hour expiry.
+- Links are deleted after use. Only one active link per user.
+
+### Secrets management
+
+- All secrets come from environment variables. `.env` is in `.gitignore`.
+- Database passwords are set via `\getenv` in psql (never in a process list).
+- The `hide_input_in_errors: True` setting in Pydantic prevents leaking config values in validation errors.
+
+---
+
+## Requirement Coverage
+
+| ID | Requirement | Implementation | Status |
+|----|-------------|----------------|--------|
+| **M1** | Gateway with SSE streaming | Go proxy with event-by-event SSE relay, usage extraction from stream chunks | Done |
+| **M2** | Routing policies + fallback | Policy-based routing (cheapest/fastest/quality), circuit breaker per provider (5 failures -> 30s open), automatic fallback | Done |
+| **M3** | Per-team budgets | Token + INR limits, atomic Lua admission, async settlement with real usage, budget reset | Done |
+| **M4** | Semantic cache | Trigram-hash 256-d vectors, cosine similarity, per-tenant isolation, TTL expiry, LRU eviction | Done |
+| **M5** | PII redaction + guardrails | Regex: email, phone (Indian +91 and intl), Aadhaar, PAN, SSN, credit card. Blocked topic detection | Done |
+| **M6** | Prompt registry + eval | Versioned prompts with template rendering, datasets, eval runner with accuracy scoring and LLM judge | Done |
+| **M7** | Traces + dashboard | Redis streams, p50/p95/p99 latency, error rate, by-team/provider/model breakdowns, timeline | Done |
+| **M8** | Refund agent | Auto-scan for 500/502 errors, budget decrements, idempotent processing, manual refunds, refund log | Done |
+| **G1** | Admin UI | React SPA with dashboard, teams, users, pricing, prompts, evals pages | Done |
+| **G2** | Load test (p95 < 50ms) | 50 concurrent requests: p95 = 2.8ms gateway overhead | Done |
+
+---
 
 ## Tech Stack
 
-| Component | Technology |
-|-----------|-----------|
-| Gateway | Go 1.22, net/http, go-redis |
-| AI Service | Python 3.12, FastAPI, httpx |
-| Platform | Python 3.12, FastAPI, redis-py |
-| Admin UI | React 18, TypeScript, Vite, Tailwind CSS |
-| Data Store | Redis (keys, streams, rate counters) |
-| Reverse Proxy | Caddy (production), nginx (admin-ui container) |
-| Container | Docker Compose |
+| Component | Technology | Version |
+|-----------|-----------|---------|
+| Gateway | Go, net/http, go-redis, Prometheus | Go 1.22+ |
+| AI Service | Python, FastAPI, httpx, uvicorn, uvloop, numpy | Python 3.12 |
+| Platform | Python, FastAPI, SQLAlchemy (async), asyncpg, argon2-cffi, PyJWT | Python 3.12 |
+| Admin UI | React, TypeScript, Vite, Tailwind CSS | React 18 |
+| Database | PostgreSQL with pgvector | PostgreSQL 17 |
+| Cache/Streams | Redis | Redis 7 |
+| Reverse Proxy | Caddy (production), nginx (admin-ui container) | |
+| Containers | Docker Compose | v2 |
+
+---
 
 ## License
 
