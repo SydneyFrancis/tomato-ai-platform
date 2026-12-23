@@ -8,6 +8,12 @@ DEFAULT_INR_LIMIT_MICRO = 500 * MICRO_INR
 JWT_SECRET_MIN_LENGTH = 32
 
 
+ALERT_THRESHOLDS = (80, 100)
+ALERT_STREAM = "budget.alerts"
+ALERT_CONSUMER_GROUP = "platform"
+ALERT_CONSUMER_NAME = "alerts-0"
+
+
 class Settings(BaseSettings):
     listen_port: int = 8001
     redis_url: str = "redis://localhost:6379/0"
@@ -21,5 +27,11 @@ class Settings(BaseSettings):
     # Only turn off for plain-HTTP local use.
     cookie_secure: bool = True
     gateway_url: str = "http://gateway:8080"
+    # SMTP for budget alerts. Leave smtp_host empty to disable email sending.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "noreply@tomato.local"
 
     model_config = {"env_prefix": "TOMATO_", "hide_input_in_errors": True}

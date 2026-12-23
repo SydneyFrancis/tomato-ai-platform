@@ -89,6 +89,11 @@ services:
       TOMATO_COOKIE_SECURE: "false"  # plain HTTP on localhost only
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
+      TOMATO_SMTP_HOST: ${SMTP_HOST:-}
+      TOMATO_SMTP_PORT: ${SMTP_PORT:-587}
+      TOMATO_SMTP_USER: ${SMTP_USER:-}
+      TOMATO_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      TOMATO_SMTP_FROM: ${SMTP_FROM:-noreply@tomato.local}
     ports:
       - "127.0.0.1:${PLATFORM_PORT:-8001}:8001"
     depends_on:

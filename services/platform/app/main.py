@@ -1,8 +1,11 @@
+import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from .alerts import run_alert_worker
 from .auth import block_cross_site_changes
 from .config import Settings
 from .database import connect
@@ -32,8 +35,16 @@ async def lifespan(app: FastAPI):
         app.state.services = Services.create(settings, session_factory, rdb)
         log.info("syncing Postgres -> Redis cache")
         await app.state.services.store.sync_all_to_redis()
+        shutdown = asyncio.Event()
+        alert_task = asyncio.create_task(
+            run_alert_worker(rdb, settings, app.state.services.users, shutdown=shutdown),
+        )
         log.info("platform ready (sqlalchemy + asyncpg + redis)")
         yield
+        shutdown.set()
+        alert_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await alert_task
 
 
 app = FastAPI(title="Tomato Platform", lifespan=lifespan)

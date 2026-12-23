@@ -100,7 +100,7 @@ func (l *Limits) Admit(ctx context.Context, apiKey string, estInputTokens int64,
 // in micro-INR.
 func (l *Limits) Settle(ctx context.Context, tenantID int64, model string, promptTokens, completionTokens int64) (int64, error) {
 	cost, err := settleScript.Run(ctx, l.rdb, []string{budgetPrefix + strconv.FormatInt(tenantID, 10)},
-		model, promptTokens, completionTokens).Int64()
+		model, promptTokens, completionTokens, tenantID).Int64()
 	if err != nil {
 		return 0, fmt.Errorf("settle: %w", err)
 	}
