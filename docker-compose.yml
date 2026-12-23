@@ -50,7 +50,7 @@ services:
   mock-provider:
     build: ./services/mock-provider
     ports:
-      - "${MOCK_PORT:-9000}:9000"
+      - "127.0.0.1:${MOCK_PORT:-9000}:9000"
     environment:
       LISTEN_ADDR: ":9000"
       MOCK_FIRST_TOKEN_MS: ${MOCK_FIRST_TOKEN_MS:-50}
@@ -60,7 +60,7 @@ services:
   ai-service:
     build: ./services/ai-service
     ports:
-      - "${AI_SERVICE_PORT:-8000}:8000"
+      - "127.0.0.1:${AI_SERVICE_PORT:-8000}:8000"
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
@@ -109,7 +109,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
     ports:
-      - "${GATEWAY_PORT:-8080}:8080"
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     depends_on:
       redis:
         condition: service_healthy
