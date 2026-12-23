@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
+import httpx
+from fastapi import Request
+from fastapi.responses import StreamingResponse
+
+try:
+    from fastapi.responses import ORJSONResponse as JSONResponse
+except ImportError:
+    from fastapi.responses import JSONResponse
+
+try:
+    import orjson
+    _loads = orjson.loads
+except ImportError:
+    import json
+    _loads = json.loads
+
+import asyncio
+
+from . import guardrails, trace
+from .cache import SemanticCache
+from .config import PLATFORM_TENANT
+from .json_validator import build_repair_messages, validate_json_output
+from .routing import Router
+from .schemas import build_provider_body, parse_chat_request
+
+log = logging.getLogger(__name__)
+
+HEADER_CACHE = "X-Tomato-Cache"
+HEADER_PROVIDER = "X-Tomato-Provider"
+
+
+async def handle_completions(
+    request: Request,
+    router: Router,
+    cache: SemanticCache | None,
+    redis_conn: Any,
+    guardrails_enabled: bool,
+) -> JSONResponse | StreamingResponse:
+    request_id = request.headers.get("X-Request-Id", "")
+    tenant_id = int(request.headers.get("X-Tomato-Tenant", PLATFORM_TENANT))
+    chaos = request.headers.get("X-Tomato-Chaos", "")
+    routing_policy = request.headers.get("X-Tomato-Routing-Policy", "default")
+    budget_str = request.headers.get("X-Tomato-Budget-Remaining-Tokens", "")
+    budget_remaining = int(budget_str) if budget_str.isdigit() else None
+    chaos_fail = _parse_chaos(chaos)
+
+    raw = await request.body()
+    body = _loads(raw)
+    req = parse_chat_request(body)
+    req["model"] = router.resolve_model(req["model"])
+
+    if guardrails_enabled:
+        team_topics = await _get_blocked_topics(redis_conn, tenant_id)
+        blocked = guardrails.check_blocked(req["messages"], team_topics)
+        if blocked:
+            return _error(400, "blocked_topic", "Request blocked by content policy.")
+        req["messages"] = guardrails.redact_messages(req["messages"])
+
+    if cache and not req["stream"]:
+        cached = await cache.get(req["model"], req["messages"], tenant_id)
+        if cached:
+            log.info("cache hit for %s", request_id)
+            return JSONResponse(cached, headers={HEADER_CACHE: "hit", HEADER_PROVIDER: "cache"})
+
+    provider_body = build_provider_body(req, budget_remaining)
+    candidates = router.ordered_providers(req["model"], chaos_fail, routing_policy)
+    if not candidates:
+        return _error(502, "all_providers_failed", "No available providers.")
+
+    if req["stream"]:
+        return await _stream_response(
+            candidates, provider_body, router, request_id, tenant_id, redis_conn
+        )
+    return await _json_response(
+        candidates, provider_body, router, cache, req, request_id, tenant_id,
+        redis_conn, guardrails_enabled,
+    )
+
+
+async def _json_response(
+    candidates: list,
+    provider_body: dict,
+    router: Router,
+    cache: SemanticCache | None,
+    req: dict,
+    request_id: str,
+    tenant_id: int,
+    redis_conn: Any,
+    guardrails_enabled: bool,
+) -> JSONResponse:
+    json_schema = req.get("json_schema")
+    last_err = None
+    for name, provider in candidates:
+        try:
+            start = time.monotonic()
+            result = await provider.chat(provider_body)
+            elapsed = (time.monotonic() - start) * 1000
+            router.record_success(name)
+            log.info("provider %s responded in %.0fms for %s", name, elapsed, request_id)
+
+            if guardrails_enabled:
+                _redact_response(result)
+
+            if json_schema:
+                content = _first_content(result)
+                if content is not None:
+                    errors = validate_json_output(content, json_schema)
+                    if errors:
+                        log.info("json validation failed for %s, attempting repair: %s", request_id, errors[:3])
+                        repair_msgs = build_repair_messages(req["messages"], content, errors, json_schema)
+                        repair_body = dict(provider_body, messages=repair_msgs)
+                        try:
+                            start2 = time.monotonic()
+                            result = await provider.chat(repair_body)
+                            elapsed += (time.monotonic() - start2) * 1000
+                            if guardrails_enabled:
+                                _redact_response(result)
+                            content2 = _first_content(result)
+                            if content2 is not None:
+                                errors2 = validate_json_output(content2, json_schema)
+                                if errors2:
+                                    log.warning("repair retry also failed validation for %s: %s", request_id, errors2[:3])
+                        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                            log.warning("repair retry failed for %s: %s", request_id, exc)
+
+            if cache:
+                asyncio.ensure_future(cache.put(req["model"], req["messages"], result, tenant_id))
+
+            trace.emit_bg(redis_conn, {
+                "request_id": request_id, "tenant_id": tenant_id,
+                "provider": name, "model": result.get("model", req["model"]),
+                "status": 200, "latency_ms": elapsed,
+                "prompt_tokens": _usage(result, "prompt_tokens"),
+                "completion_tokens": _usage(result, "completion_tokens"),
+            })
+            return JSONResponse(result, headers={HEADER_PROVIDER: name})
+        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+            router.record_failure(name)
+            last_err = exc
+            log.warning("provider %s failed for %s: %s", name, request_id, exc)
+            continue
+
+    log.error("all providers failed for %s: %s", request_id, last_err)
+    return _error(502, "all_providers_failed", "Every candidate provider failed.")
+
+
+async def _stream_response(
+    candidates: list,
+    provider_body: dict,
+    router: Router,
+    request_id: str,
+    tenant_id: int,
+    redis_conn: Any,
+) -> StreamingResponse:
+    last_err = None
+    for name, provider in candidates:
+        try:
+            stream = provider.chat_stream(provider_body)
+
+            async def _relay(s=stream, pname=name):
+                try:
+                    async for chunk in s:
+                        yield chunk
+                    router.record_success(pname)
+                except Exception as exc:
+                    router.record_failure(pname)
+                    log.warning("stream from %s broke: %s", pname, exc)
+
+            return StreamingResponse(
+                _relay(),
+                media_type="text/event-stream",
+                headers={HEADER_PROVIDER: name, "X-Accel-Buffering": "no"},
+            )
+        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+            router.record_failure(name)
+            last_err = exc
+            log.warning("provider %s stream failed for %s: %s", name, request_id, exc)
+            continue
+
+    log.error("all providers stream failed for %s: %s", request_id, last_err)
+    return _error(502, "all_providers_failed", "Every candidate provider failed.")
+
+
+def _first_content(result: dict) -> str | None:
+    choices = result.get("choices", [])
+    if choices:
+        return choices[0].get("message", {}).get("content")
+    return None
+
+
+def _redact_response(result: dict) -> None:
+    for choice in result.get("choices", []):
+        msg = choice.get("message", {})
+        content = msg.get("content")
+        if isinstance(content, str):
+            msg["content"] = guardrails.redact_pii(content)
+
+
+async def _get_blocked_topics(redis_conn: Any, tenant_id: int) -> list[str] | None:
+    if not redis_conn or tenant_id == PLATFORM_TENANT:
+        return None
+    try:
+        import json
+        raw = await redis_conn.hget(f"tenant:{tenant_id}", "blocked_topics")
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+def _parse_chaos(header: str) -> str | None:
+    if not header:
+        return None
+    for part in header.split(","):
+        part = part.strip()
+        if part.startswith("fail-provider="):
+            return part.split("=", 1)[1].strip()
+    return None
+
+
+def _usage(result: dict, key: str) -> int:
+    return result.get("usage", {}).get(key, 0)
+
+
+def _error(status: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"message": message, "type": "error", "code": code}},
+        status_code=status,
+    )
