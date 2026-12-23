@@ -1,0 +1,114 @@
+# Production stack with Caddy for automatic HTTPS.
+# Uses host networking between services for lowest latency.
+name: tomato
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    network_mode: host
+    stop_grace_period: 40s  # stopped before the gateway; must outlast active streams
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - gateway
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # Redis has no password and decides who is an admin: this machine only.
+    # volatile-lru only evicts keys with an expiry (cache, rate counters), never
+    # teams, budgets or API keys: a missing team record would mean no limits.
+    command: ["redis-server", "--bind", "127.0.0.1", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "volatile-lru"]
+    network_mode: host
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  mock-provider:
+    build: ../services/mock-provider
+    network_mode: host
+    environment:
+      LISTEN_ADDR: ":9000"
+      MOCK_FIRST_TOKEN_MS: "50"
+      MOCK_TOKEN_MS: "10"
+    restart: unless-stopped
+
+  ai-service:
+    build: ../services/ai-service
+    network_mode: host
+    environment:
+      TOMATO_REDIS_URL: redis://127.0.0.1:6379/0
+      TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      TOMATO_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      TOMATO_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TOMATO_MOCK_PROVIDER_URL: http://127.0.0.1:9000
+      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-mock}
+      TOMATO_TEST_HOOKS: "0"
+      TOMATO_CACHE_ENABLED: "true"
+      TOMATO_GUARDRAILS_ENABLED: "true"
+      WEB_CONCURRENCY: ${AI_WORKERS:-4}
+    depends_on:
+      redis:
+        condition: service_healthy
+      mock-provider:
+        condition: service_started
+    restart: unless-stopped
+
+  platform:
+    build: ../services/platform
+    network_mode: host
+    # Only the portal's nginx may reach it. uvicorn trusts X-Forwarded-For from
+    # 127.0.0.1, which gives login throttling the visitor's real address.
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8001"]
+    environment:
+      TOMATO_REDIS_URL: redis://127.0.0.1:6379/0
+      TOMATO_JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
+      TOMATO_PORTAL_ORIGIN: https://${DOMAIN}
+      TOMATO_GATEWAY_URL: http://127.0.0.1:8080
+      TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      TOMATO_TEST_HOOKS: "0"
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  gateway:
+    build: ../services/gateway
+    network_mode: host
+    stop_grace_period: 40s  # longer than the gateway's own 35s shutdown
+    environment:
+      LISTEN_ADDR: ":8080"
+      REDIS_URL: redis://127.0.0.1:6379/0
+      AI_SERVICE_URL: http://127.0.0.1:8000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      LOG_LEVEL: info
+      TOMATO_TEST_HOOKS: "0"
+    depends_on:
+      redis:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+    restart: unless-stopped
+
+  admin-ui:
+    build: ../services/admin-ui
+    network_mode: host
+    volumes:
+      - ./admin-ui-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - platform
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+  caddy-data:
+  caddy-config:

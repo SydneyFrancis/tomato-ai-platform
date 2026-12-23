@@ -1,0 +1,12 @@
+{$DOMAIN} {
+	handle /v1/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle /healthz {
+		reverse_proxy 127.0.0.1:8080
+	}
+	# The portal. nginx passes /api/* on to platform.
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}

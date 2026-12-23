@@ -1,0 +1,130 @@
+name: tomato
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-16379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=50", "-c", "work_mem=8MB"]
+    environment:
+      POSTGRES_USER: tomato_owner
+      POSTGRES_DB: tomato
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdev}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-15432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "tomato_owner", "-d", "tomato"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    image: pgvector/pgvector:pg17
+    command: ["sh", "/db/migrate.sh"]
+    environment:
+      DATABASE_ADMIN_URL: postgresql://tomato_owner@postgres/tomato
+      PGPASSWORD: ${POSTGRES_PASSWORD:-localdev}
+      PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:-localdev}
+      AI_DB_PASSWORD: ${AI_DB_PASSWORD:-localdev}
+    volumes:
+      - ./db:/db:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mock-provider:
+    build: ./services/mock-provider
+    ports:
+      - "${MOCK_PORT:-9000}:9000"
+    environment:
+      LISTEN_ADDR: ":9000"
+      MOCK_FIRST_TOKEN_MS: ${MOCK_FIRST_TOKEN_MS:-50}
+      MOCK_TOKEN_MS: ${MOCK_TOKEN_MS:-10}
+    restart: unless-stopped
+
+  ai-service:
+    build: ./services/ai-service
+    ports:
+      - "${AI_SERVICE_PORT:-8000}:8000"
+    environment:
+      TOMATO_REDIS_URL: redis://redis:6379/0
+      TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      TOMATO_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      TOMATO_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TOMATO_MOCK_PROVIDER_URL: http://mock-provider:9000
+      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-mock}
+      TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
+      TOMATO_CACHE_ENABLED: ${CACHE_ENABLED:-true}
+      TOMATO_GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
+      WEB_CONCURRENCY: ${AI_WORKERS:-4}
+    depends_on:
+      redis:
+        condition: service_healthy
+      mock-provider:
+        condition: service_started
+    restart: unless-stopped
+
+  platform:
+    build: ./services/platform
+    environment:
+      TOMATO_REDIS_URL: redis://redis:6379/0
+      TOMATO_DATABASE_URL: postgresql://tomato_platform:${PLATFORM_DB_PASSWORD:-localdev}@postgres:5432/tomato
+      TOMATO_JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
+      TOMATO_PORTAL_ORIGIN: http://localhost:${ADMIN_UI_PORT:-3000}
+      TOMATO_COOKIE_SECURE: "false"  # plain HTTP on localhost only
+      TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
+    ports:
+      - "127.0.0.1:${PLATFORM_PORT:-8001}:8001"
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  gateway:
+    build: ./services/gateway
+    stop_grace_period: 40s  # longer than the gateway's own 35s shutdown
+    environment:
+      LISTEN_ADDR: ":8080"
+      REDIS_URL: redis://redis:6379/0
+      AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8000}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+    restart: unless-stopped
+
+  admin-ui:
+    build: ./services/admin-ui
+    ports:
+      - "127.0.0.1:${ADMIN_UI_PORT:-3000}:3000"
+    depends_on:
+      - platform
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+  postgres-data:
