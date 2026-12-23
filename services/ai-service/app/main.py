@@ -14,6 +14,7 @@ from .config import PROVIDER_GEMINI, PROVIDER_OPENAI, Settings
 from .providers.gemini_provider import GeminiProvider
 from .providers.mock_provider import MockProvider
 from .providers.openai_provider import OpenAIProvider
+from .providers.rate_limiter import ProviderRateLimiter
 from .routing import Router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -42,8 +43,14 @@ async def lifespan(app: FastAPI):
         log.warning("no providers configured, using mock only")
         providers["mock"] = MockProvider("http://mock-provider:9000")
 
+    rpm_limits = {
+        PROVIDER_OPENAI: settings.openai_rpm_limit,
+        PROVIDER_GEMINI: settings.gemini_rpm_limit,
+    }
+    rate_limiter = ProviderRateLimiter(rdb, rpm_limits)
+
     default = settings.default_provider if settings.default_provider in providers else next(iter(providers))
-    router = Router(providers, default)
+    router = Router(providers, default, rate_limiter=rate_limiter)
 
     cache = None
     if settings.cache_enabled:
@@ -103,26 +110,6 @@ async def cache_metrics(request: Request):
     metrics["enabled"] = True
     metrics["threshold"] = settings.cache_similarity_threshold
     return metrics
-
-
-if settings.test_hooks:
-
-    @app.get("/api/eval/providers")
-    async def eval_providers(request: Request):
-        router = request.app.state.router
-        return {
-            "providers": list(router._providers.keys()),
-            "breakers": router.breaker_states(),
-            "cache_enabled": settings.cache_enabled,
-            "guardrails_enabled": settings.guardrails_enabled,
-        }
-
-    @app.post("/api/eval/team")
-    async def eval_team(request: Request):
-        body = await request.json()
-        tenant_id = body.get("tenant_id")
-        router = request.app.state.router
-        return {"tenant_id": tenant_id, "status": "ok", "providers": list(router._providers.keys())}
 
 
 if __name__ == "__main__":

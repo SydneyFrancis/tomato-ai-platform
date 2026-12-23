@@ -18,17 +18,24 @@ from .config import (
 )
 from .providers.base import Provider
 from .providers.circuit_breaker import CircuitBreaker
+from .providers.rate_limiter import ProviderRateLimiter
 
 log = logging.getLogger(__name__)
 
 
 class Router:
-    def __init__(self, providers: dict[str, Provider], default: str = PROVIDER_OPENAI):
+    def __init__(
+        self,
+        providers: dict[str, Provider],
+        default: str = PROVIDER_OPENAI,
+        rate_limiter: ProviderRateLimiter | None = None,
+    ):
         self._providers = providers
         self._breakers: dict[str, CircuitBreaker] = {
             name: CircuitBreaker(name) for name in providers
         }
         self._default = default
+        self._rate_limiter = rate_limiter
 
     def resolve_model(self, model: str) -> str:
         if not model or model == "auto":
@@ -53,7 +60,7 @@ class Router:
         primary = self.provider_for_model(model)
         return [primary] + [n for n in self._providers if n != primary]
 
-    def ordered_providers(
+    async def ordered_providers(
         self, model: str, chaos_fail: str | None = None,
         policy: str = "default",
     ) -> list[tuple[str, Provider]]:
@@ -74,6 +81,8 @@ class Router:
             if breaker and not breaker.allows:
                 log.warning("circuit open for %s, skipping", name)
                 continue
+            if self._rate_limiter and not await self._rate_limiter.acquire(name):
+                continue
             result.append((name, provider))
         if policy != "default":
             log.info("routing policy=%s, order=%s", policy, [n for n, _ in result])
@@ -86,6 +95,10 @@ class Router:
     def record_failure(self, name: str) -> None:
         if name in self._breakers:
             self._breakers[name].record_failure()
+
+    def record_rate_limit(self, name: str) -> None:
+        if name in self._breakers:
+            self._breakers[name].record_rate_limit()
 
     def breaker_states(self) -> list[dict[str, Any]]:
         return [b.to_dict() for b in self._breakers.values()]

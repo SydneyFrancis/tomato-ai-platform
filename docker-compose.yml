@@ -89,6 +89,9 @@ services:
       TOMATO_COOKIE_SECURE: "false"  # plain HTTP on localhost only
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
+      TOMATO_GATEWAY_URL: http://gateway:8080
+      TOMATO_AGENT_API_KEY: ${AGENT_API_KEY:-}
+      TOMATO_AGENT_MODEL: ${AGENT_MODEL:-gpt-4o-mini}
       TOMATO_SMTP_HOST: ${SMTP_HOST:-}
       TOMATO_SMTP_PORT: ${SMTP_PORT:-587}
       TOMATO_SMTP_USER: ${SMTP_USER:-}
@@ -110,6 +113,7 @@ services:
       LISTEN_ADDR: ":8080"
       REDIS_URL: redis://redis:6379/0
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8000}
+      PLATFORM_SERVICE_URL: http://platform:8001
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
@@ -119,6 +123,8 @@ services:
       redis:
         condition: service_healthy
       ai-service:
+        condition: service_started
+      platform:
         condition: service_started
     restart: unless-stopped
 

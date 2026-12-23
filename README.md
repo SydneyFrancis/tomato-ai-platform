@@ -22,6 +22,7 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
 - [Security Model](#security-model)
 - [Requirement Coverage](#requirement-coverage)
 - [Tech Stack](#tech-stack)
+- [AI Tools Used](#ai-tools-used)
 
 ---
 
@@ -537,7 +538,7 @@ One deployment serves all teams. The tenant is the team, identified by a numeric
 | **M5** | PII redaction + guardrails | Regex: email, phone (Indian +91 and intl), Aadhaar, PAN, SSN, credit card. Blocked topic detection | Done |
 | **M6** | Prompt registry + eval | Versioned prompts with template rendering, datasets, eval runner with accuracy scoring and LLM judge | Done |
 | **M7** | Traces + dashboard | Redis streams, p50/p95/p99 latency, error rate, by-team/provider/model breakdowns, timeline | Done |
-| **M8** | Refund agent | Auto-scan for 500/502 errors, budget decrements, idempotent processing, manual refunds, refund log | Done |
+| **M8** | Refund agent | Tool-calling LLM agent (4 tools: lookup_team, search_failed_requests, issue_refund, list_refund_history), runs through gateway, plus background auto-scanner | Done |
 | **G1** | Admin UI | React SPA with dashboard, teams, users, pricing, prompts, evals pages | Done |
 | **G2** | Load test (p95 < 50ms) | 50 concurrent requests: p95 = 2.8ms gateway overhead | Done |
 
@@ -555,6 +556,22 @@ One deployment serves all teams. The tenant is the team, identified by a numeric
 | Cache/Streams | Redis | Redis 7 |
 | Reverse Proxy | Caddy (production), nginx (admin-ui container) | |
 | Containers | Docker Compose | v2 |
+
+---
+
+## AI Tools Used
+
+This project was built with assistance from AI coding tools:
+
+| Tool | Usage |
+|------|-------|
+| **Claude Code** (Anthropic) | Architecture design, code generation, code review, refactoring, test writing |
+| **GitHub Copilot** | Inline code completions and autocomplete |
+
+AI was used as a productivity accelerator. All architecture decisions, design trade-offs,
+and final code were reviewed and validated manually. The gateway's Lua scripts, circuit
+breaker logic, and multi-tenant RBAC system were designed from requirements analysis of
+the problem statement, not generated from templates.
 
 ---
 

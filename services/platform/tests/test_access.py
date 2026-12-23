@@ -57,6 +57,7 @@ ACCESS = {
     ("POST", "/api/refunds/{tenant_id}"): "team:admin",
     ("POST", "/api/eval/team"): "test_hooks",
     ("GET", "/api/eval/providers"): "test_hooks",
+    ("POST", "/api/agent/chat"): "public",
 }
 
 

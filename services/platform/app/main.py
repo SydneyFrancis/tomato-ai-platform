@@ -5,11 +5,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from .agent import RefundResolutionAgent
 from .alerts import run_alert_worker
 from .auth import block_cross_site_changes
 from .config import Settings
 from .database import connect
 from .deps import Services
+from .routes.agent import router as agent_router
 from .routes.auth import router as auth_router
 from .routes.budgets import router as budgets_router
 from .routes.dashboard import router as dashboard_router
@@ -39,8 +41,16 @@ async def lifespan(app: FastAPI):
         alert_task = asyncio.create_task(
             run_alert_worker(rdb, settings, app.state.services.users, shutdown=shutdown),
         )
+        if settings.agent_api_key:
+            app.state.agent = RefundResolutionAgent(
+                app.state.services.store, settings.gateway_url,
+                settings.agent_api_key, settings.agent_model,
+            )
+            log.info("refund resolution agent enabled (model=%s)", settings.agent_model)
         log.info("platform ready (sqlalchemy + asyncpg + redis)")
         yield
+        if hasattr(app.state, "agent"):
+            await app.state.agent.close()
         shutdown.set()
         alert_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -50,6 +60,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Tomato Platform", lifespan=lifespan)
 app.middleware("http")(block_cross_site_changes)
 
+app.include_router(agent_router)
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(teams_router)
@@ -63,6 +74,11 @@ app.include_router(eval_router)
 app.include_router(refunds_router)
 app.include_router(datasets_router)
 app.include_router(eval_runs_router)
+
+if settings.test_hooks:
+    from .routes.eval_hooks import router as eval_hooks_router
+
+    app.include_router(eval_hooks_router)
 
 
 @app.get("/health")

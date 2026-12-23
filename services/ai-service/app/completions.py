@@ -24,7 +24,7 @@ import asyncio
 
 from . import guardrails, trace
 from .cache import SemanticCache
-from .config import PLATFORM_TENANT
+from .config import PLATFORM_TENANT, RETRY_429_DEFAULT_WAIT, RETRY_429_MAX, RETRY_429_MAX_WAIT
 from .json_validator import build_repair_messages, validate_json_output
 from .routing import Router
 from .schemas import build_provider_body, parse_chat_request
@@ -33,6 +33,44 @@ log = logging.getLogger(__name__)
 
 HEADER_CACHE = "X-Tomato-Cache"
 HEADER_PROVIDER = "X-Tomato-Provider"
+
+
+class _RateLimited(Exception):
+    pass
+
+
+def _parse_retry_after(header: str | None) -> float:
+    if not header:
+        return RETRY_429_DEFAULT_WAIT
+    try:
+        return min(float(header), RETRY_429_MAX_WAIT)
+    except (ValueError, TypeError):
+        return RETRY_429_DEFAULT_WAIT
+
+
+async def _call_with_retry(
+    provider, body: dict, name: str, router: Router, request_id: str,
+) -> tuple[dict, float]:
+    total_elapsed = 0.0
+    for attempt in range(1 + RETRY_429_MAX):
+        start = time.monotonic()
+        try:
+            result = await provider.chat(body)
+            total_elapsed += (time.monotonic() - start) * 1000
+            return result, total_elapsed
+        except httpx.HTTPStatusError as exc:
+            total_elapsed += (time.monotonic() - start) * 1000
+            if exc.response.status_code != 429:
+                raise
+            router.record_rate_limit(name)
+            if attempt >= RETRY_429_MAX:
+                log.warning("provider %s 429 after %d retries for %s", name, attempt + 1, request_id)
+                raise _RateLimited() from exc
+            retry_after = exc.response.headers.get("Retry-After")
+            wait = _parse_retry_after(retry_after)
+            log.info("provider %s returned 429, waiting %.1fs for %s", name, wait, request_id)
+            await asyncio.sleep(wait)
+    raise _RateLimited()
 
 
 async def handle_completions(
@@ -69,7 +107,7 @@ async def handle_completions(
             return JSONResponse(cached, headers={HEADER_CACHE: "hit", HEADER_PROVIDER: "cache"})
 
     provider_body = build_provider_body(req, budget_remaining)
-    candidates = router.ordered_providers(req["model"], chaos_fail, routing_policy)
+    candidates = await router.ordered_providers(req["model"], chaos_fail, routing_policy)
     if not candidates:
         return _error(502, "all_providers_failed", "No available providers.")
 
@@ -98,9 +136,7 @@ async def _json_response(
     last_err = None
     for name, provider in candidates:
         try:
-            start = time.monotonic()
-            result = await provider.chat(provider_body)
-            elapsed = (time.monotonic() - start) * 1000
+            result, elapsed = await _call_with_retry(provider, provider_body, name, router, request_id)
             router.record_success(name)
             log.info("provider %s responded in %.0fms for %s", name, elapsed, request_id)
 
@@ -140,6 +176,10 @@ async def _json_response(
                 "completion_tokens": _usage(result, "completion_tokens"),
             })
             return JSONResponse(result, headers={HEADER_PROVIDER: name})
+        except _RateLimited:
+            router.record_rate_limit(name)
+            log.warning("provider %s rate-limited for %s after retry", name, request_id)
+            continue
         except (httpx.HTTPStatusError, httpx.RequestError) as exc:
             router.record_failure(name)
             last_err = exc
@@ -177,7 +217,16 @@ async def _stream_response(
                 media_type="text/event-stream",
                 headers={HEADER_PROVIDER: name, "X-Accel-Buffering": "no"},
             )
-        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                router.record_rate_limit(name)
+                log.warning("provider %s stream rate-limited for %s", name, request_id)
+            else:
+                router.record_failure(name)
+            last_err = exc
+            log.warning("provider %s stream failed for %s: %s", name, request_id, exc)
+            continue
+        except httpx.RequestError as exc:
             router.record_failure(name)
             last_err = exc
             log.warning("provider %s stream failed for %s: %s", name, request_id, exc)

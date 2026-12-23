@@ -20,6 +20,7 @@ class CircuitBreaker:
         self._threshold = threshold
         self._recovery = recovery
         self._failures = 0
+        self._rate_limited = 0
         self._opened_at: float = 0
         self._state = STATE_CLOSED
 
@@ -36,6 +37,7 @@ class CircuitBreaker:
 
     def record_success(self) -> None:
         self._failures = 0
+        self._rate_limited = 0
         self._state = STATE_CLOSED
 
     def record_failure(self) -> None:
@@ -44,10 +46,14 @@ class CircuitBreaker:
             self._state = STATE_OPEN
             self._opened_at = time.monotonic()
 
+    def record_rate_limit(self) -> None:
+        self._rate_limited += 1
+
     def to_dict(self) -> dict:
         return {
             "name": self.name,
             "state": self.state,
             "failures": self._failures,
+            "rate_limited": self._rate_limited,
             "threshold": self._threshold,
         }

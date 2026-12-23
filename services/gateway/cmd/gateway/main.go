@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/signal"
 	"sync"
@@ -86,6 +88,15 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.Handle("GET /metrics", promhttp.Handler())
+	if cfg.TestHooks {
+		platformURL, parseErr := url.Parse(cfg.PlatformServiceURL)
+		if parseErr != nil {
+			log.Error("invalid PLATFORM_SERVICE_URL", "error", parseErr)
+			os.Exit(1)
+		}
+		evalProxy := httputil.NewSingleHostReverseProxy(platformURL)
+		mux.Handle("/api/eval/", evalProxy)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		apierr.Write(w, http.StatusNotFound, "not_found", "Unknown endpoint.")
 	})

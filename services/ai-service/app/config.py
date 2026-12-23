@@ -20,6 +20,10 @@ CACHE_TTL_SECONDS = 3600
 PLATFORM_TENANT = 0
 BREAKER_FAILURE_THRESHOLD = 5
 BREAKER_RECOVERY_SECONDS = 30
+PROVIDER_RPM_WINDOW = 60
+RETRY_429_MAX = 1
+RETRY_429_DEFAULT_WAIT = 2.0
+RETRY_429_MAX_WAIT = 30.0
 PII_PLACEHOLDER = "[REDACTED]"
 
 
@@ -37,5 +41,7 @@ class Settings(BaseSettings):
     guardrails_enabled: bool = True
     default_provider: str = PROVIDER_OPENAI
     mock_provider_url: str = ""
+    openai_rpm_limit: int = 500
+    gemini_rpm_limit: int = 360
 
     model_config = {"env_prefix": "TOMATO_"}

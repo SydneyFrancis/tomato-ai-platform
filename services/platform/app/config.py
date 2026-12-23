@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     # Only turn off for plain-HTTP local use.
     cookie_secure: bool = True
     gateway_url: str = "http://gateway:8080"
+    provider_names: list[str] = ["openai", "gemini"]
+    agent_api_key: str = ""
+    agent_model: str = "gpt-4o-mini"
     # SMTP for budget alerts. Leave smtp_host empty to disable email sending.
     smtp_host: str = ""
     smtp_port: int = 587
