@@ -143,6 +143,9 @@ export interface EvalResult {
   output?: string;
   expected?: string;
   accuracy?: number;
+  safety_score?: number;
+  truthfulness_score?: number;
+  judge_score?: number;
   latency_ms: number;
   prompt_tokens?: number;
   completion_tokens?: number;
@@ -154,7 +157,10 @@ export interface EvalSummaryRow {
   version: number;
   model: string;
   cases: number;
-  avg_accuracy: number;
+  avg_accuracy: number | null;
+  avg_safety: number | null;
+  avg_truthfulness: number | null;
+  avg_judge_score: number | null;
   avg_latency_ms: number;
   total_tokens: number;
 }

@@ -185,6 +185,8 @@ class EvalResult(Base):
     model: Mapped[str] = mapped_column(Text, primary_key=True)
     output: Mapped[Optional[str]] = mapped_column(Text)
     accuracy: Mapped[Optional[float]] = mapped_column(Float)
+    safety_score: Mapped[Optional[float]] = mapped_column(Float)
+    truthfulness_score: Mapped[Optional[float]] = mapped_column(Float)
     judge_score: Mapped[Optional[float]] = mapped_column(Float)
     latency_ms: Mapped[Optional[float]] = mapped_column(Float)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)

@@ -443,6 +443,8 @@ class Store:
                 model=result.get("model", ""),
                 output=result.get("output"),
                 accuracy=result.get("accuracy"),
+                safety_score=result.get("safety_score"),
+                truthfulness_score=result.get("truthfulness_score"),
                 judge_score=result.get("judge_score"),
                 latency_ms=result.get("latency_ms"),
                 prompt_tokens=result.get("prompt_tokens", 0),
@@ -477,6 +479,8 @@ class Store:
             d: dict = {
                 "case_index": r.case_index, "version": r.version, "model": r.model,
                 "output": r.output or "", "accuracy": r.accuracy,
+                "safety_score": r.safety_score,
+                "truthfulness_score": r.truthfulness_score,
                 "judge_score": r.judge_score,
                 "latency_ms": r.latency_ms or 0,
                 "prompt_tokens": r.prompt_tokens, "completion_tokens": r.completion_tokens,

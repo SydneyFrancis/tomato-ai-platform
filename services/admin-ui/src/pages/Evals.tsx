@@ -140,9 +140,12 @@ export default function Evals() {
                             <th className="pb-2">Version</th>
                             <th className="pb-2">Model</th>
                             <th className="pb-2">Cases</th>
-                            <th className="pb-2">Avg Accuracy</th>
+                            <th className="pb-2">Safety</th>
+                            <th className="pb-2">Truthfulness</th>
+                            <th className="pb-2">Accuracy</th>
+                            <th className="pb-2">Judge</th>
                             <th className="pb-2">Avg Latency</th>
-                            <th className="pb-2">Total Tokens</th>
+                            <th className="pb-2">Tokens</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -151,7 +154,10 @@ export default function Evals() {
                               <td className="py-2">v{s.version}</td>
                               <td className="py-2">{s.model}</td>
                               <td className="py-2">{s.cases}</td>
-                              <td className="py-2">{(s.avg_accuracy * 100).toFixed(1)}%</td>
+                              <td className="py-2">{s.avg_safety != null ? `${(s.avg_safety * 100).toFixed(1)}%` : "—"}</td>
+                              <td className="py-2">{s.avg_truthfulness != null ? `${(s.avg_truthfulness * 100).toFixed(1)}%` : "—"}</td>
+                              <td className="py-2">{s.avg_accuracy != null ? `${(s.avg_accuracy * 100).toFixed(1)}%` : "—"}</td>
+                              <td className="py-2 font-medium">{s.avg_judge_score != null ? `${(s.avg_judge_score * 100).toFixed(1)}%` : "—"}</td>
                               <td className="py-2">{s.avg_latency_ms.toFixed(1)}ms</td>
                               <td className="py-2">{s.total_tokens}</td>
                             </tr>
@@ -169,7 +175,9 @@ export default function Evals() {
                             <div key={i} className="text-xs font-mono bg-gray-50 p-2 rounded">
                               case:{res.case_index} v{res.version} {res.model}
                               {res.error ? <span className="text-red-600 ml-2">ERR: {res.error}</span> : (
-                                <span className="ml-2">acc={res.accuracy ?? "n/a"} lat={res.latency_ms}ms tok={res.total_tokens}</span>
+                                <span className="ml-2">
+                                  safe={res.safety_score ?? "—"} truth={res.truthfulness_score ?? "—"} acc={res.accuracy ?? "—"} judge={res.judge_score ?? "—"} lat={res.latency_ms}ms tok={res.total_tokens}
+                                </span>
                               )}
                             </div>
                           ))}

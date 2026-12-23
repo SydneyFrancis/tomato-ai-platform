@@ -192,6 +192,8 @@ CREATE TABLE eval_results (
   model             text    NOT NULL,
   output            text,
   accuracy          real CHECK (accuracy BETWEEN 0 AND 1),
+  safety_score      real CHECK (safety_score BETWEEN 0 AND 1),
+  truthfulness_score real CHECK (truthfulness_score BETWEEN 0 AND 1),
   judge_score       real CHECK (judge_score BETWEEN 0 AND 1),
   latency_ms        real,
   prompt_tokens     integer NOT NULL DEFAULT 0,

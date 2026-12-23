@@ -88,14 +88,30 @@ async def eval_run_summary(run_id: str, session: Session = Depends(require_tenan
                 "model": r["model"],
                 "count": 0,
                 "total_accuracy": 0.0,
+                "total_safety": 0.0,
+                "total_truthfulness": 0.0,
+                "total_judge": 0.0,
                 "total_latency": 0.0,
                 "total_tokens": 0,
-                "errors": 0,
+                "n_accuracy": 0,
+                "n_safety": 0,
+                "n_truthfulness": 0,
+                "n_judge": 0,
             }
         s = summary[key]
         s["count"] += 1
         if r.get("accuracy") is not None:
             s["total_accuracy"] += r["accuracy"]
+            s["n_accuracy"] += 1
+        if r.get("safety_score") is not None:
+            s["total_safety"] += r["safety_score"]
+            s["n_safety"] += 1
+        if r.get("truthfulness_score") is not None:
+            s["total_truthfulness"] += r["truthfulness_score"]
+            s["n_truthfulness"] += 1
+        if r.get("judge_score") is not None:
+            s["total_judge"] += r["judge_score"]
+            s["n_judge"] += 1
         s["total_latency"] += r.get("latency_ms", 0)
         s["total_tokens"] += r.get("total_tokens", 0)
 
@@ -106,7 +122,10 @@ async def eval_run_summary(run_id: str, session: Session = Depends(require_tenan
             "version": s["version"],
             "model": s["model"],
             "cases": n,
-            "avg_accuracy": round(s["total_accuracy"] / n, 3) if n else 0,
+            "avg_accuracy": round(s["total_accuracy"] / s["n_accuracy"], 3) if s["n_accuracy"] else None,
+            "avg_safety": round(s["total_safety"] / s["n_safety"], 3) if s["n_safety"] else None,
+            "avg_truthfulness": round(s["total_truthfulness"] / s["n_truthfulness"], 3) if s["n_truthfulness"] else None,
+            "avg_judge_score": round(s["total_judge"] / s["n_judge"], 3) if s["n_judge"] else None,
             "avg_latency_ms": round(s["total_latency"] / n, 1) if n else 0,
             "total_tokens": s["total_tokens"],
         })
