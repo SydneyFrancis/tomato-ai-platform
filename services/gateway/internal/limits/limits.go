@@ -1,0 +1,113 @@
+// Package limits enforces API keys, per-key rate limits and team budgets in
+// Redis with one Lua call per request, and settles real usage afterwards.
+package limits
+
+import (
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+const (
+	OutcomeOK           = "ok"
+	OutcomeInvalidKey   = "invalid_key"
+	OutcomeTeamDisabled = "team_disabled"
+	OutcomeRateLimit    = "rate_limit_rpm"
+	OutcomeBudgetTokens = "budget_tokens"
+	OutcomeBudgetINR    = "budget_inr"
+)
+
+const (
+	apiKeyPrefix   = "apikey:"
+	budgetPrefix   = "bud:"
+	secondsPerSlot = 60
+)
+
+//go:embed admit.lua
+var admitSource string
+
+//go:embed settle.lua
+var settleSource string
+
+var (
+	admitScript  = redis.NewScript(admitSource)
+	settleScript = redis.NewScript(settleSource)
+)
+
+// Decision is the result of admission.
+type Decision struct {
+	Outcome         string
+	KeyID           string
+	TenantID        int64 // 0 when the key is unknown
+	RetryAfter      int
+	RemainingTokens int64
+	RoutingPolicy   string
+}
+
+// Limits talks to Redis.
+type Limits struct {
+	rdb *redis.Client
+}
+
+// New returns a Limits instance.
+func New(rdb *redis.Client) *Limits {
+	return &Limits{rdb: rdb}
+}
+
+// HashKey is how API keys are stored: only their SHA-256 is ever in Redis.
+func HashKey(apiKey string) string {
+	sum := sha256.Sum256([]byte(apiKey))
+	return hex.EncodeToString(sum[:])
+}
+
+// Admit checks the key, the rpm limit and the team budget.
+// Returns the remaining token budget so the gateway can forward it to
+// ai-service, which caps output at that limit.
+func (l *Limits) Admit(ctx context.Context, apiKey string, estInputTokens int64, now time.Time) (Decision, error) {
+	reply, err := admitScript.Run(ctx, l.rdb, []string{apiKeyPrefix + HashKey(apiKey)},
+		estInputTokens, now.Unix()/secondsPerSlot).StringSlice()
+	if err != nil {
+		return Decision{}, fmt.Errorf("admit: %w", err)
+	}
+	if len(reply) != 5 {
+		return Decision{}, fmt.Errorf("admit: unexpected reply %v", reply)
+	}
+	tenantID, err := strconv.ParseInt(reply[2], 10, 64)
+	if err != nil {
+		return Decision{}, fmt.Errorf("admit: tenant_id is not a number: %w", err)
+	}
+	remaining, _ := strconv.ParseInt(reply[3], 10, 64)
+	d := Decision{
+		Outcome:         reply[0],
+		KeyID:           reply[1],
+		TenantID:        tenantID,
+		RemainingTokens: remaining,
+		RoutingPolicy:   reply[4],
+	}
+	if d.Outcome == OutcomeRateLimit {
+		d.RetryAfter = secondsPerSlot - int(now.Unix()%secondsPerSlot)
+	}
+	return d, nil
+}
+
+// Settle adds real usage to the team's budget and returns the charged cost
+// in micro-INR.
+func (l *Limits) Settle(ctx context.Context, tenantID int64, model string, promptTokens, completionTokens int64) (int64, error) {
+	cost, err := settleScript.Run(ctx, l.rdb, []string{budgetPrefix + strconv.FormatInt(tenantID, 10)},
+		model, promptTokens, completionTokens).Int64()
+	if err != nil {
+		return 0, fmt.Errorf("settle: %w", err)
+	}
+	return cost, nil
+}
+
+// Ping reports whether Redis is reachable.
+func (l *Limits) Ping(ctx context.Context) error {
+	return l.rdb.Ping(ctx).Err()
+}
