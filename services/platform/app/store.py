@@ -1,8 +1,7 @@
-"""Postgres-backed store using SQLAlchemy async ORM for tenants, keys, prompts,
-datasets, eval runs, and pricing.
+"""Store: SQLAlchemy async ORM for tenants, keys, prompts, datasets, eval
+runs, and pricing.
 
-Same public API as the old redis_store.Store so routes need minimal changes.
-Redis is still used for: budgets (atomic Lua in gateway), traces (streams),
+Redis is used for: budgets (atomic Lua in gateway), traces (streams),
 and the gateway key-lookup cache (apikey:{hash}).
 """
 
@@ -21,7 +20,7 @@ from .models import (
     ApiKey, Dataset, DatasetCase, EvalResult, EvalRun, ModelPrice,
     Prompt, PromptVersion, ServerMeta, Tenant,
 )
-from .tables import PLATFORM, is_tenant_id, table
+from .redis_keys import PLATFORM, is_tenant_id, key
 
 KEY_PREFIX = "apikey:"
 
@@ -525,7 +524,7 @@ class Store:
     async def _trace_events(self, tenant_id: int, count: int | None = None, since_ms: int = 0) -> list[tuple[str, dict]]:
         async with self.r.pipeline(transaction=False) as pipe:
             for tid in await self.tenants_in(tenant_id):
-                pipe.xrevrange(table("trace.events", tid), min=since_ms or "-", count=count)
+                pipe.xrevrange(key("trace.events", tid), min=since_ms or "-", count=count)
             streams = await pipe.execute()
         events = []
         for entry_id, fields in (entry for stream in streams for entry in stream):
@@ -543,7 +542,7 @@ class Store:
         tenants = [t for tid in await self.tenants_in(tenant_id) if (t := await self.get_team(tid))]
         async with self.r.pipeline(transaction=False) as pipe:
             for tid in await self.tenants_in(tenant_id):
-                pipe.xlen(table("trace.events", tid))
+                pipe.xlen(key("trace.events", tid))
             trace_counts = await pipe.execute()
         return {
             "total_teams": len(tenants),

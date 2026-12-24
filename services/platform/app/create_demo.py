@@ -12,10 +12,10 @@ import sys
 from .config import MICRO_INR, Settings
 from .database import connect
 from .passwords import hash_password
-from .pg_store import Store
-from .pg_user_store import UserStore
+from .store import Store
+from .user_store import UserStore
 from .roles import ACTIVE
-from .tables import PLATFORM
+from .redis_keys import PLATFORM
 
 DEMO_EMAIL = "demo@tomato.example"
 DEMO_NAME = "demo"

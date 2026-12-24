@@ -5,10 +5,10 @@ from ..auth import clear_session, current_session, start_session
 from ..config import Settings
 from ..deps import get_settings, get_store, get_users
 from ..passwords import MAX_LENGTH, hash_password, problem_with, verify_password
-from ..pg_store import Store
-from ..pg_user_store import UserStore
+from ..store import Store
+from ..user_store import UserStore
 from ..roles import ACTIVE, READ, ROLE_PERMISSIONS, Session
-from ..tables import PLATFORM
+from ..redis_keys import PLATFORM
 
 EMAIL_MAX_LENGTH = 254
 TOKEN_MAX_LENGTH = 128

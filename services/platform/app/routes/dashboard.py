@@ -2,9 +2,9 @@ from fastapi import APIRouter, Depends, Query
 
 from ..auth import check_team, require_tenant
 from ..deps import get_store
-from ..pg_store import Store
+from ..store import Store
 from ..roles import READ, Session
-from ..tables import PLATFORM
+from ..redis_keys import PLATFORM
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 

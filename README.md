@@ -2,8 +2,9 @@
 
 An internal LLM gateway for 40+ product teams. Ships a unified, OpenAI-compatible
 `/v1/chat/completions` endpoint backed by multiple providers, with per-team budgets,
-rate limiting, semantic caching, PII redaction, prompt versioning, offline evals, and
-an admin dashboard -- all running from a single `docker compose up`.
+rate limiting, semantic caching, PII redaction, prompt versioning, offline evals,
+an admin dashboard, and an MCP server for AI-agent access to platform data -- all
+running from a single `docker compose up`.
 
 Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.com/aiopen/).
 
@@ -54,6 +55,7 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
             │   Semantic cache: trigram-hash 256-d vectors (cosine sim)   │
             │   Provider routing: policy-based + circuit breaker          │
             │   JSON schema validation with LLM repair                    │
+            │   Trace emission: Redis Streams + Postgres persistence      │
             └──────────┬──────────────┬──────────────┬────────────────────┘
                        │              │              │
                        ▼              ▼              ▼
@@ -71,6 +73,17 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
    │  Eval runner + judge         │    │                            │
    │  Dashboard analytics         │    │  nginx -> static files     │
    │  Refund agent (auto + manual)│    │  API calls -> platform     │
+   │  Budget alert email worker   │    │                            │
+   └──────────────────────────────┘    └────────────────────────────┘
+
+   ┌──────────────────────────────┐    ┌────────────────────────────┐
+   │   MCP SERVICE (Python :8002) │    │   POSTGRES READ REPLICA    │
+   │                              │    │          (:15433)           │
+   │  Model Context Protocol API  │    │  Streaming replication     │
+   │  Tools: sql_query, traces,   │    │  from primary              │
+   │    analytics, eval results,  │    │  Read-only for MCP service │
+   │    team stats, schema        │    │                            │
+   │  SQL guardrails + validation │    │                            │
    └──────────────────────────────┘    └────────────────────────────┘
 ```
 
@@ -82,6 +95,7 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
 | **AI Service** | Python 3.12 | 8000 | PII redaction, topic guardrails, semantic cache, multi-provider routing with circuit breaker and fallback, JSON schema validation |
 | **Platform** | Python 3.12 | 8001 | JWT session auth, RBAC, team/key/user CRUD, budget management, prompt versioning, eval runner, dashboard analytics, refund agent, audit log |
 | **Admin UI** | React 18 / TS | 3000 | SPA dashboard: real-time metrics (p50/p95/p99 latency, error rate, by-team/provider/model breakdowns), team management, prompt editor, eval harness |
+| **MCP Service** | Python 3.12 | 8002 | Model Context Protocol server with 6 tools (sql_query, get_traces, get_analytics, get_eval_results, get_team_stats, get_schema), SQL guardrails, read-only DB access |
 
 ### Data Stores
 
@@ -89,6 +103,7 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
 |-------|-----------|---------|
 | **PostgreSQL 17** (pgvector) | Relational | Users, teams, memberships, API keys, budgets, prompts, datasets, eval runs/results, usage events, request traces, audit log, semantic cache vectors |
 | **Redis 7** | In-memory | Hot-path rate limit counters (TTL), budget accumulators (Lua scripts), API key lookup cache, trace streams, login throttle counters, refund tracking |
+| **PostgreSQL Read Replica** | Relational | Streaming replication from primary, read-only access for MCP service, SQL guardrails (keyword blocklist, LIMIT enforcement) |
 | **FAISS** (in-process) | Vector | Trigram-hashed 256-d embeddings for semantic cache similarity search within ai-service |
 
 ---
@@ -129,7 +144,7 @@ The mock provider works without any API keys.
 docker compose up -d --build
 ```
 
-This starts eight containers: Redis, PostgreSQL (with pgvector), schema migration, mock-provider, ai-service, platform, gateway, and admin-ui.
+This starts ten containers: Redis, PostgreSQL (with pgvector), PostgreSQL read replica, schema migration, mock-provider, ai-service, platform, gateway, mcp-service, and admin-ui.
 
 ### 3. Verify
 
@@ -230,6 +245,13 @@ OpenAI-compatible endpoint. Supports `stream: true`, tool/function calling, and 
 | `X-Tomato-Request-Id` | Unique request identifier for tracing |
 | `X-Tomato-Cache` | `hit` when served from semantic cache |
 
+**Request headers (optional):**
+
+| Header | Description |
+|--------|-------------|
+| `X-Tomato-Trace-Id` | Pass the same ID on every call in an agentic loop to correlate traces. All calls sharing a trace ID are grouped in the trace store and filterable via the MCP service or REST API |
+| `X-Tomato-Chaos` | `fail-provider=<name>` makes the gateway treat that provider as failing (for testing) |
+
 ### Portal API
 
 Session-based (JWT cookie from `POST /api/auth/login`). Every route and the access it needs is listed in [`services/platform/tests/test_access.py`](services/platform/tests/test_access.py).
@@ -291,6 +313,29 @@ Session-based (JWT cookie from `POST /api/auth/login`). Every route and the acce
 |--------|------|-------------|
 | POST | `/api/eval/team` | Create team + issue key in one call |
 | GET | `/api/eval/providers` | List available providers and status |
+
+### MCP Service (port 8002)
+
+Speaks [Model Context Protocol](https://modelcontextprotocol.io/) (JSON-RPC). Any MCP-compatible client (Claude Desktop, agent frameworks) can connect and use:
+
+| Tool | Description |
+|------|-------------|
+| `sql_query` | Run read-only SQL against the platform database with guardrails (keyword blocklist, LIMIT enforcement, tenant isolation) |
+| `get_traces` | Fetch recent request traces from Redis Streams with filters (tenant, provider, status, trace_id) |
+| `get_analytics` | Aggregated analytics: p50/p95 latency, error rates, spend by team/provider/model |
+| `get_eval_results` | Retrieve eval run results and comparisons |
+| `get_team_stats` | Per-team usage statistics (requests, tokens, spend) |
+| `get_schema` | Database schema introspection |
+
+The MCP service connects exclusively to the **read replica** (port 15433) for SQL queries and to Redis for trace stream reads. It never writes to any data store.
+
+### Traces API
+
+```
+GET /traces?tenant_id=1&limit=50&trace_id=<id>
+```
+
+Filter request traces from Postgres. The `trace_id` parameter returns all calls within an agentic loop that share the same `X-Tomato-Trace-Id` header.
 
 ---
 
@@ -408,26 +453,34 @@ tomato-ai-platform/
 │   │   │   ├── roles.py          #   RBAC: viewer/member/owner, permissions
 │   │   │   ├── models.py         #   14 SQLAlchemy ORM models
 │   │   │   ├── database.py       #   Async engine + session factory
-│   │   │   ├── pg_store.py       #   Store: teams, keys, pricing, prompts, evals, dashboard
-│   │   │   ├── pg_user_store.py  #   UserStore: users, memberships, links, audit
+│   │   │   ├── store.py           #   Store: teams, keys, pricing, prompts, evals, dashboard
+│   │   │   ├── user_store.py     #   UserStore: users, memberships, links, audit
+│   │   │   ├── redis_keys.py     #   Tenant-scoped Redis key construction
 │   │   │   ├── eval_runner.py    #   Async eval with accuracy + LLM judge scoring
 │   │   │   ├── refund_agent.py   #   Auto/manual refund for provider errors
+│   │   │   ├── resolution_agent.py #  LLM-powered refund resolution (tool-calling)
 │   │   │   ├── routes/           #   13 route modules (auth, teams, keys, etc.)
 │   │   │   ├── create_admin.py   #   CLI: claim root account
 │   │   │   └── create_demo.py    #   CLI: create demo team + user
 │   │   └── tests/                #   116 unit tests
 │   │
-│   └── admin-ui/                 # React 18 + TypeScript + Tailwind CSS
-│       └── src/
-│           ├── api.ts            #   Typed API client (28 endpoints)
-│           ├── session.tsx       #   Auth state + tenant switching
-│           ├── pages/            #   Dashboard, Teams, Users, Pricing, Prompts, Evals
-│           └── components/       #   Layout, StatCard, Members, AuthCard, etc.
+│   ├── admin-ui/                 # React 18 + TypeScript + Tailwind CSS
+│   │   └── src/
+│   │       ├── api.ts            #   Typed API client (28 endpoints)
+│   │       ├── session.tsx       #   Auth state + tenant switching
+│   │       ├── pages/            #   Dashboard, Teams, Users, Pricing, Prompts, Evals
+│   │       └── components/       #   Layout, StatCard, Members, AuthCard, etc.
+│   │
+│   └── mcp-service/              # Python - Model Context Protocol server
+│       └── app/
+│           ├── main.py           #   JSON-RPC handler, initialize/tools/list/tools/call
+│           └── tools.py          #   6 tools: sql_query, traces, analytics, evals, stats, schema
 │
 ├── db/
 │   ├── migrations/
 │   │   └── 0001_schema.sql       # Full schema: 14 tables, RLS, triggers, grants
-│   └── migrate.sh                # Idempotent migration runner
+│   ├── migrate.sh                # Idempotent migration runner
+│   └── init-replication.sh       # Postgres initdb script: adds replication pg_hba entry
 │
 ├── contracts/                    # API and data contracts
 │   ├── http.md                   #   HTTP API contract between services
@@ -443,7 +496,7 @@ tomato-ai-platform/
 │   ├── admin-ui-nginx.conf       # Static file serving
 │   └── setup-server.sh           # Server provisioning script
 │
-├── docker-compose.yml            # Local development stack (8 containers)
+├── docker-compose.yml            # Local development stack (10 containers)
 ├── .env.example                  # Environment variable template
 └── ARCHITECTURE.md               # Detailed architecture documentation
 ```
@@ -456,8 +509,9 @@ tomato-ai-platform/
 | AI Service | Python | ~1,100 |
 | Platform | Python | ~3,700 |
 | Admin UI | TypeScript/React | ~1,800 |
+| MCP Service | Python | ~200 |
 | DB Schema | SQL | ~285 |
-| **Total** | | **~8,000** |
+| **Total** | | **~8,200** |
 
 ---
 
@@ -475,9 +529,10 @@ The gateway is the hot path: every API call passes through it. Go's `net/http` w
 
 The gateway admits if `tok_used + input_estimate < tok_limit` without reserving tokens. Settlement adds real usage after the response completes. A team can slightly overshoot on concurrent requests, but this is acceptable for an internal platform where the alternative (blocking until output length is known) would add significant latency.
 
-### Three-database architecture
+### Four-store architecture
 
-- **PostgreSQL**: Source of truth for all relational data. Row-Level Security (RLS) enforces tenant isolation at the database level as a safety net. The `tomato_platform` role has least-privilege grants (no TRUNCATE, limited DELETE).
+- **PostgreSQL primary**: Source of truth for all relational data. Row-Level Security (RLS) enforces tenant isolation at the database level as a safety net. The `tomato_platform` role has least-privilege grants (no TRUNCATE, limited DELETE). The `tomato_ai` role has read/write/delete access for trace persistence.
+- **PostgreSQL read replica**: Streaming replication from primary via `pg_basebackup`. Used exclusively by the MCP service for read-only SQL queries with guardrails (keyword blocklist, LIMIT enforcement, connection-level read-only).
 - **Redis**: Hot-path only. Rate limit counters expire automatically (TTL). Budget accumulators are updated atomically via Lua. Trace streams use `MAXLEN~` for bounded memory.
 - **In-process vector search**: The semantic cache uses trigram hashing to 256-dimension vectors with cosine similarity. This avoids a separate vector database and keeps cache lookups in the single-digit millisecond range.
 
@@ -541,6 +596,8 @@ One deployment serves all teams. The tenant is the team, identified by a numeric
 | **M8** | Refund agent | Tool-calling LLM agent (4 tools: lookup_team, search_failed_requests, issue_refund, list_refund_history), runs through gateway, plus background auto-scanner | Done |
 | **G1** | Admin UI | React SPA with dashboard, teams, users, pricing, prompts, evals pages | Done |
 | **G2** | Load test (p95 < 50ms) | 50 concurrent requests: p95 = 2.8ms gateway overhead | Done |
+| **Bonus** | MCP server | Model Context Protocol server with 6 tools over the platform data, backed by read replica with SQL guardrails | Done |
+| **Bonus** | Agentic loop tracing | `X-Tomato-Trace-Id` header correlates all calls in an agent loop across Redis Streams and Postgres | Done |
 
 ---
 

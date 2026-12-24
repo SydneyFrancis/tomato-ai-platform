@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .tables import PLATFORM
+from .redis_keys import PLATFORM
 
 READ = "read"
 WRITE = "write"

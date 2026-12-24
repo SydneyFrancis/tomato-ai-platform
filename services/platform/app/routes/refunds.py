@@ -3,8 +3,8 @@ from pydantic import BaseModel
 
 from ..auth import require_platform_admin, require_team, require_tenant
 from ..deps import get_refund_agent, get_store, get_users
-from ..pg_store import Store
-from ..pg_user_store import UserStore
+from ..store import Store
+from ..user_store import UserStore
 from ..refund_agent import RefundAgent
 from ..roles import ADMIN, READ, Session
 

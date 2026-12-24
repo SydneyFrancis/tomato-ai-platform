@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from .config import Settings
 from .roles import ACTIVE, READ, Session, User
-from .tables import PLATFORM, is_tenant_id
+from .redis_keys import PLATFORM, is_tenant_id
 
 JWT_ALGORITHM = "HS256"
 JWT_ISSUER = "tomato-platform"

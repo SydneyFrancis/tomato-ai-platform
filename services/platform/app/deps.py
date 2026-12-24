@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from fastapi import Request
 
 from .config import Settings
-from .pg_store import Store
-from .pg_user_store import UserStore
+from .store import Store
+from .user_store import UserStore
 from .refund_agent import RefundAgent
 
 

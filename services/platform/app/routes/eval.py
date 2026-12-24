@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, Request
 from ..auth import require_test_hooks
 from ..config import DEFAULT_RPM, DEFAULT_TOK_LIMIT, MICRO_INR
 from ..deps import get_store
-from ..pg_store import Store
+from ..store import Store
 
 router = APIRouter(prefix="/api/eval", tags=["eval"], dependencies=[Depends(require_test_hooks)])
 

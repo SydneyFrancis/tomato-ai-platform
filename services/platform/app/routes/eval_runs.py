@@ -10,7 +10,7 @@ from ..auth import require_tenant
 from ..config import Settings
 from ..deps import get_settings, get_store
 from ..eval_runner import run_eval
-from ..pg_store import Store
+from ..store import Store
 from ..roles import READ, WRITE, Session
 
 router = APIRouter(prefix="/api/eval-runs", tags=["eval-runs"])

@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import require_team
 from ..deps import get_store, get_users
-from ..pg_store import Store
-from ..pg_user_store import UserStore
+from ..store import Store
+from ..user_store import UserStore
 from ..roles import ADMIN, READ, Session
 
 router = APIRouter(prefix="/api/teams/{tenant_id}/budget", tags=["budgets"])

@@ -3,7 +3,7 @@ from pydantic import BaseModel
 
 from ..auth import require_tenant
 from ..deps import get_store
-from ..pg_store import Store
+from ..store import Store
 from ..roles import READ, WRITE, Session
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])

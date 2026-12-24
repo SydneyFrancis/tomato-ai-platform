@@ -14,7 +14,7 @@ from email.message import EmailMessage
 import redis.asyncio as aioredis
 
 from .config import ALERT_CONSUMER_GROUP, ALERT_CONSUMER_NAME, ALERT_STREAM, MICRO_INR, Settings
-from .pg_user_store import UserStore
+from .user_store import UserStore
 
 log = logging.getLogger(__name__)
 

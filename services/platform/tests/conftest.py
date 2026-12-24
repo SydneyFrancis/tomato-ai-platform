@@ -16,9 +16,9 @@ os.environ["TOMATO_COOKIE_SECURE"] = "false"
 from app.auth import current_session  # noqa: E402
 from app.deps import get_store, get_users  # noqa: E402
 from app.main import app  # noqa: E402
-from app.pg_store import Store  # noqa: E402
+from app.store import Store  # noqa: E402
 from app.roles import ACTIVE, Session, User  # noqa: E402
-from app.tables import PLATFORM  # noqa: E402
+from app.redis_keys import PLATFORM  # noqa: E402
 
 
 def _fake_connect(fake_redis):

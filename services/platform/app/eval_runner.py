@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from .pg_store import Store
+from .store import Store
 
 log = logging.getLogger(__name__)
 

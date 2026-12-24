@@ -4,8 +4,8 @@ from pydantic import BaseModel, Field
 from ..auth import require_team
 from ..config import DEFAULT_RPM
 from ..deps import get_store, get_users
-from ..pg_store import Store
-from ..pg_user_store import UserStore
+from ..store import Store
+from ..user_store import UserStore
 from ..roles import DELETE, READ, WRITE, Session
 
 MAX_MEMBER_RPM = 600

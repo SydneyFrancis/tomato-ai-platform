@@ -6,10 +6,10 @@ from pydantic import BaseModel, Field
 from ..auth import require_platform_admin, require_tenant
 from ..config import Settings
 from ..deps import get_settings, get_store, get_users
-from ..pg_store import Store
-from ..pg_user_store import UserStore
+from ..store import Store
+from ..user_store import UserStore
 from ..roles import MANAGE, ROLE_PERMISSIONS, Session, User
-from ..tables import PLATFORM
+from ..redis_keys import PLATFORM
 from .auth import EMAIL_MAX_LENGTH
 
 EMAIL_PATTERN = r"^\s*[^@\s]+@[^@\s]+\.[^@\s]+\s*$"

@@ -5,13 +5,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from .agent import RefundResolutionAgent
+from .resolution_agent import RefundResolutionAgent
 from .alerts import run_alert_worker
 from .auth import block_cross_site_changes
 from .config import Settings
 from .database import connect
 from .deps import Services
-from .routes.agent import router as agent_router
+from .routes.resolution import router as agent_router
 from .routes.auth import router as auth_router
 from .routes.budgets import router as budgets_router
 from .routes.dashboard import router as dashboard_router

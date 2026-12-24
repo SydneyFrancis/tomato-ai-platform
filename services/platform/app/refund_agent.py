@@ -20,7 +20,7 @@ import time
 
 import redis.asyncio as aioredis
 
-from .tables import table
+from .redis_keys import key
 
 REFUNDABLE_STATUSES = {500, 502}
 
@@ -31,8 +31,8 @@ class RefundAgent:
 
     async def scan_and_refund(self, tenant_id: int, count: int = 200) -> list[dict]:
         """Scan one tenant's recent traces for refundable errors and issue refunds."""
-        processed = table("refund.processed", tenant_id)
-        raw = await self.r.xrevrange(table("trace.events", tenant_id), count=count)
+        processed = key("refund.processed", tenant_id)
+        raw = await self.r.xrevrange(key("trace.events", tenant_id), count=count)
         refunds = []
 
         for entry_id, fields in raw:
@@ -76,7 +76,7 @@ class RefundAgent:
     async def _issue_refund(self, tenant_id: int, trace_id: str, request_id: str,
                             tokens: int, reason: str) -> dict:
         """Decrement tok_used by the refunded amount."""
-        bud_key = table("bud", tenant_id)
+        bud_key = key("bud", tenant_id)
         new_tok = await self.r.hincrby(bud_key, "tok_used", -tokens)
         if new_tok < 0:
             await self.r.hset(bud_key, "tok_used", "0")
@@ -91,7 +91,7 @@ class RefundAgent:
             "ts": time.time(),
             "tok_used_after": new_tok,
         }
-        await self.r.lpush(table("refund.log", tenant_id), json.dumps(refund))
+        await self.r.lpush(key("refund.log", tenant_id), json.dumps(refund))
         return refund
 
     async def manual_refund(self, tenant_id: int, tokens: int, reason: str = "manual") -> dict:
@@ -108,6 +108,6 @@ class RefundAgent:
         """Newest refunds across the given tenants."""
         entries = [
             json.loads(entry) for tid in tenant_ids
-            for entry in await self.r.lrange(table("refund.log", tid), 0, count - 1)
+            for entry in await self.r.lrange(key("refund.log", tid), 0, count - 1)
         ]
         return sorted(entries, key=lambda e: e["ts"], reverse=True)[:count]

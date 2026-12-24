@@ -6,7 +6,7 @@
 2. **Multi-tenancy**: One deployment serves all 40 teams. The tenant is the team, identified by a numeric ID. Each team has isolated rate limits (per key) and budgets (per team).
 3. **No-reservation budget model**: The gateway admits a request if `tok_used + input_estimate < tok_limit`. Settlement (adding real usage) is async after the response completes.
 4. **Provider-agnostic routing**: Model name determines provider (gpt-* -> OpenAI, gemini-* -> Gemini). Circuit breaker per provider, automatic fallback on failure.
-5. **Three-database architecture**: PostgreSQL for relational data (source of truth), Redis for hot-path operations (rate limits, budgets, caches), in-process vectors for semantic similarity search.
+5. **Four-store architecture**: PostgreSQL primary for relational data (source of truth), PostgreSQL read replica for the MCP service's read-only queries, Redis for hot-path operations (rate limits, budgets, caches, traces), in-process vectors for semantic similarity search.
 6. **Contracts before code**: Services are polyglot, so `contracts/` (JSON Schema / OpenAPI) is the inter-service source of truth.
 
 ## Service Architecture

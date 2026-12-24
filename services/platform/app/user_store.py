@@ -1,8 +1,7 @@
-"""Postgres-backed user store using SQLAlchemy async ORM for portal users,
-membership, one-time links, and audit.
+"""UserStore: SQLAlchemy async ORM for portal users, membership,
+one-time links, and audit.
 
-Same public API as the old user_store.UserStore so routes need minimal changes.
-Redis is still used for login-attempt throttling (TTL-based counters).
+Redis is used for login-attempt throttling (TTL-based counters).
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .models import AuditEvent, TenantMember, UserAccount, UserLink
 from .roles import ACTIVE, DISABLED, INVITED, User
-from .tables import PLATFORM, table
+from .redis_keys import PLATFORM, key
 
 LOGIN_FAIL_PREFIX = "login_fail:"
 LOGIN_FAIL_IP_PREFIX = "login_fail_ip:"

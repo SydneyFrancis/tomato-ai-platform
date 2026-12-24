@@ -3,8 +3,8 @@ from pydantic import BaseModel
 
 from ..auth import require_platform_admin, require_tenant
 from ..deps import get_store, get_users
-from ..pg_store import Store
-from ..pg_user_store import UserStore
+from ..store import Store
+from ..user_store import UserStore
 from ..roles import READ, Session
 
 router = APIRouter(prefix="/api/pricing", tags=["pricing"])

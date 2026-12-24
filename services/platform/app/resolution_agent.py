@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from .pg_store import Store
+from .store import Store
 
 log = logging.getLogger(__name__)
 
@@ -173,8 +173,8 @@ class RefundResolutionAgent:
         return {"error": f"unknown tool: {name}"}
 
     async def _search_failed(self, tenant_id: int, count: int) -> list[dict]:
-        from .tables import table
-        raw = await self._store.r.xrevrange(table("trace.events", tenant_id), count=count)
+        from .redis_keys import key
+        raw = await self._store.r.xrevrange(key("trace.events", tenant_id), count=count)
         failures = []
         for entry_id, fields in raw:
             data = fields.get("data") or fields.get("event")

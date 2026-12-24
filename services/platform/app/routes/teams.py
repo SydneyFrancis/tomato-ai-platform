@@ -5,8 +5,8 @@ from pydantic import BaseModel, Field
 
 from ..auth import check_team, current_session, require_platform_admin, require_team
 from ..deps import get_store, get_users
-from ..pg_store import Store
-from ..pg_user_store import UserStore
+from ..store import Store
+from ..user_store import UserStore
 from ..roles import ADMIN, DELETE, READ, WRITE, Session
 
 NAME_MAX_LENGTH = 64

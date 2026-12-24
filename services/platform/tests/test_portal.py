@@ -23,7 +23,7 @@ from app.create_admin import create_admin
 from app.create_demo import DEMO_EMAIL, DEMO_INR_LIMIT_MICRO, create_demo
 from app.database import create_engine as real_create_engine, create_session_factory
 from app.main import app
-from app.tables import PLATFORM, table
+from app.redis_keys import PLATFORM, key
 
 from .conftest import ORIGIN
 
@@ -474,7 +474,7 @@ def two_tenants(admin, join):
         assert started.status_code == 200, started.text
         assert tenant in (*run_eval.call_args.args, *run_eval.call_args.kwargs.values())
         run(admin, app.state.services.store.append_eval_result, tenant, started.json()["run_id"], {"version": 1, "model": label})
-        run(admin, app.state.services.store.r.xadd, table("trace.events", tenant), {
+        run(admin, app.state.services.store.r.xadd, key("trace.events", tenant), {
             "data": json.dumps({"tenant_id": tenant, "status": 200, "latency_ms": 5, "ts": time.time()}),
         })
         run(admin, app.state.services.refund_agent.manual_refund, tenant, 1, label)
@@ -600,7 +600,7 @@ def test_every_tenant_table_is_named_after_its_tenant(two_tenants, admin):
 
 
 def test_login_limit_per_address(admin):
-    with patch("app.pg_user_store.MAX_FAILURES_PER_IP", 3):
+    with patch("app.user_store.MAX_FAILURES_PER_IP", 3):
         run(admin, app.state.services.store.r.delete, "login_fail_ip:testclient")
         statuses = [login(_as(admin), f"u{i}@x.io").status_code for i in range(4)]
     assert statuses == [401, 401, 401, 429]
