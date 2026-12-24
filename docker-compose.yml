@@ -17,7 +17,20 @@ services:
 
   postgres:
     image: pgvector/pgvector:pg17
-    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=50", "-c", "work_mem=8MB"]
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "max_connections=50"
+      - "-c"
+      - "work_mem=8MB"
+      - "-c"
+      - "wal_level=replica"
+      - "-c"
+      - "max_wal_senders=3"
+      - "-c"
+      - "hot_standby=on"
     environment:
       POSTGRES_USER: tomato_owner
       POSTGRES_DB: tomato
@@ -33,6 +46,36 @@ services:
       retries: 20
     restart: unless-stopped
 
+  postgres-readonly:
+    image: pgvector/pgvector:pg17
+    environment:
+      PGUSER: replicator
+      PGPASSWORD: ${REPLICATOR_PASSWORD:-localdev}
+    command:
+      - "bash"
+      - "-c"
+      - |
+        until pg_isready -h postgres -U tomato_owner; do sleep 1; done
+        rm -rf /var/lib/postgresql/data/*
+        chown postgres:postgres /var/lib/postgresql/data
+        chmod 700 /var/lib/postgresql/data
+        gosu postgres pg_basebackup -h postgres -U replicator -D /var/lib/postgresql/data -Fp -Xs -R -P
+        gosu postgres bash -c 'echo "hot_standby = on" >> /var/lib/postgresql/data/postgresql.auto.conf'
+        exec gosu postgres postgres -c hot_standby=on
+    ports:
+      - "127.0.0.1:${POSTGRES_READONLY_PORT:-15433}:5432"
+    volumes:
+      - postgres-readonly-data:/var/lib/postgresql/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "tomato_owner", "-d", "tomato"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
   migrate:
     image: pgvector/pgvector:pg17
     command: ["sh", "/db/migrate.sh"]
@@ -41,6 +84,8 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:-localdev}
       PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:-localdev}
       AI_DB_PASSWORD: ${AI_DB_PASSWORD:-localdev}
+      READONLY_DB_PASSWORD: ${READONLY_DB_PASSWORD:-localdev}
+      REPLICATOR_PASSWORD: ${REPLICATOR_PASSWORD:-localdev}
     volumes:
       - ./db:/db:ro
     depends_on:
@@ -63,6 +108,7 @@ services:
       - "127.0.0.1:${AI_SERVICE_PORT:-8000}:8000"
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
+      TOMATO_DATABASE_URL: postgresql://tomato_ai:${AI_DB_PASSWORD:-localdev}@postgres:5432/tomato
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       TOMATO_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       TOMATO_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -75,6 +121,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       mock-provider:
         condition: service_started
     restart: unless-stopped
@@ -129,6 +177,21 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  mcp-service:
+    build: ./services/mcp-service
+    environment:
+      TOMATO_REDIS_URL: redis://redis:6379/0
+      TOMATO_DATABASE_URL: postgresql://tomato_readonly:${READONLY_DB_PASSWORD:-localdev}@postgres-readonly:5432/tomato
+      TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+    ports:
+      - "127.0.0.1:${MCP_SERVICE_PORT:-8002}:8002"
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres-readonly:
+        condition: service_healthy
+    restart: unless-stopped
+
   admin-ui:
     build: ./services/admin-ui
     ports:
@@ -140,3 +203,4 @@ services:
 volumes:
   redis-data:
   postgres-data:
+  postgres-readonly-data:

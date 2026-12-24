@@ -285,3 +285,12 @@ GRANT SELECT, INSERT ON usage_events, request_traces, audit_events, eval_results
 GRANT SELECT, INSERT, UPDATE, DELETE ON user_links, dataset_cases TO tomato_platform;
 GRANT DELETE ON tenant_members, request_traces TO tomato_platform;
 GRANT SELECT, INSERT, UPDATE, DELETE ON cache_entries TO tomato_ai;
+GRANT SELECT, INSERT, DELETE ON request_traces TO tomato_ai;
+GRANT SELECT ON tenants, model_prices TO tomato_ai;
+
+-- MCP service: read-only access to all tables for external tool queries.
+GRANT SELECT ON tenants, users, tenant_members, api_keys, model_prices, budgets, prompts,
+  prompt_versions, datasets, dataset_cases, eval_runs, eval_results, usage_events,
+  request_traces, audit_events, cache_entries TO tomato_readonly;
+ALTER ROLE tomato_readonly SET app.tenant_id = '0';
+ALTER ROLE tomato_readonly SET default_transaction_read_only = on;

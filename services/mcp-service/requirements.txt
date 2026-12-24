@@ -1,0 +1,7 @@
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+redis>=5.0,<6
+asyncpg>=0.30,<1
+sqlalchemy[asyncio]>=2.0,<3
+pydantic-settings>=2.0,<3
+sqlparse>=0.5,<1

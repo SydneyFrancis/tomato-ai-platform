@@ -25,11 +25,13 @@ RETRY_429_MAX = 1
 RETRY_429_DEFAULT_WAIT = 2.0
 RETRY_429_MAX_WAIT = 30.0
 PII_PLACEHOLDER = "[REDACTED]"
+TRACE_PREVIEW_CHARS = 200
 
 
 class Settings(BaseSettings):
     listen_port: int = 8000
     redis_url: str = "redis://localhost:6379/0"
+    database_url: str = "postgresql://tomato_ai:localdev@localhost:15432/tomato"
     internal_token: str = ""
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"

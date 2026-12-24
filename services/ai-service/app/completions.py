@@ -22,9 +22,11 @@ except ImportError:
 
 import asyncio
 
+from sqlalchemy import text as sa_text
+
 from . import guardrails, trace
 from .cache import SemanticCache
-from .config import PLATFORM_TENANT, RETRY_429_DEFAULT_WAIT, RETRY_429_MAX, RETRY_429_MAX_WAIT
+from .config import PLATFORM_TENANT, RETRY_429_DEFAULT_WAIT, RETRY_429_MAX, RETRY_429_MAX_WAIT, TRACE_PREVIEW_CHARS
 from .json_validator import build_repair_messages, validate_json_output
 from .routing import Router
 from .schemas import build_provider_body, parse_chat_request
@@ -78,6 +80,7 @@ async def handle_completions(
     router: Router,
     cache: SemanticCache | None,
     redis_conn: Any,
+    db_sf: Any,
     guardrails_enabled: bool,
 ) -> JSONResponse | StreamingResponse:
     request_id = request.headers.get("X-Request-Id", "")
@@ -113,11 +116,12 @@ async def handle_completions(
 
     if req["stream"]:
         return await _stream_response(
-            candidates, provider_body, router, request_id, tenant_id, redis_conn
+            candidates, provider_body, router, req, request_id, tenant_id,
+            redis_conn, db_sf,
         )
     return await _json_response(
         candidates, provider_body, router, cache, req, request_id, tenant_id,
-        redis_conn, guardrails_enabled,
+        redis_conn, db_sf, guardrails_enabled,
     )
 
 
@@ -130,6 +134,7 @@ async def _json_response(
     request_id: str,
     tenant_id: int,
     redis_conn: Any,
+    db_sf: Any,
     guardrails_enabled: bool,
 ) -> JSONResponse:
     json_schema = req.get("json_schema")
@@ -168,13 +173,17 @@ async def _json_response(
             if cache:
                 asyncio.ensure_future(cache.put(req["model"], req["messages"], result, tenant_id))
 
-            trace.emit_bg(redis_conn, {
+            trace_event = {
                 "request_id": request_id, "tenant_id": tenant_id,
                 "provider": name, "model": result.get("model", req["model"]),
                 "status": 200, "latency_ms": elapsed,
                 "prompt_tokens": _usage(result, "prompt_tokens"),
                 "completion_tokens": _usage(result, "completion_tokens"),
-            })
+                "prompt_preview": _prompt_preview(req["messages"]),
+                "response_preview": _response_preview(result),
+            }
+            trace.emit_bg(redis_conn, trace_event)
+            asyncio.ensure_future(_persist_trace(db_sf, trace_event))
             return JSONResponse(result, headers={HEADER_PROVIDER: name})
         except _RateLimited:
             router.record_rate_limit(name)
@@ -194,23 +203,41 @@ async def _stream_response(
     candidates: list,
     provider_body: dict,
     router: Router,
+    req: dict,
     request_id: str,
     tenant_id: int,
     redis_conn: Any,
+    db_sf: Any,
 ) -> StreamingResponse:
     last_err = None
     for name, provider in candidates:
         try:
             stream = provider.chat_stream(provider_body)
+            start = time.monotonic()
 
-            async def _relay(s=stream, pname=name):
+            async def _relay(s=stream, pname=name, t0=start):
+                collected = []
                 try:
                     async for chunk in s:
+                        collected.append(chunk)
                         yield chunk
                     router.record_success(pname)
                 except Exception as exc:
                     router.record_failure(pname)
                     log.warning("stream from %s broke: %s", pname, exc)
+                finally:
+                    elapsed = (time.monotonic() - t0) * 1000
+                    resp_text = _extract_stream_content(collected)
+                    trace_event = {
+                        "request_id": request_id, "tenant_id": tenant_id,
+                        "provider": pname, "model": req["model"],
+                        "status": 200, "latency_ms": elapsed,
+                        "prompt_tokens": 0, "completion_tokens": 0,
+                        "prompt_preview": _prompt_preview(req["messages"]),
+                        "response_preview": resp_text[:TRACE_PREVIEW_CHARS] if resp_text else "",
+                    }
+                    trace.emit_bg(redis_conn, trace_event)
+                    asyncio.ensure_future(_persist_trace(db_sf, trace_event))
 
             return StreamingResponse(
                 _relay(),
@@ -269,6 +296,74 @@ def _parse_chaos(header: str) -> str | None:
         if part.startswith("fail-provider="):
             return part.split("=", 1)[1].strip()
     return None
+
+
+def _prompt_preview(messages: list[dict]) -> str:
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            content = msg.get("content", "")
+            if isinstance(content, str):
+                return content[:TRACE_PREVIEW_CHARS]
+    return ""
+
+
+def _response_preview(result: dict) -> str:
+    content = _first_content(result)
+    if content:
+        return content[:TRACE_PREVIEW_CHARS]
+    return ""
+
+
+def _extract_stream_content(chunks: list[bytes]) -> str:
+    parts = []
+    for raw in chunks:
+        line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+        for segment in line.split("\n"):
+            if segment.startswith("data: ") and segment != "data: [DONE]":
+                try:
+                    obj = _loads(segment[6:])
+                    delta = obj.get("choices", [{}])[0].get("delta", {})
+                    c = delta.get("content", "")
+                    if c:
+                        parts.append(c)
+                except Exception:
+                    pass
+    return "".join(parts)
+
+
+async def _persist_trace(db_sf: Any, ev: dict) -> None:
+    if db_sf is None:
+        return
+    try:
+        async with db_sf() as session:
+            await session.execute(
+                sa_text("SELECT set_config('app.tenant_id', :tid, true)"),
+                {"tid": str(ev["tenant_id"])},
+            )
+            await session.execute(
+                sa_text(
+                    "INSERT INTO request_traces "
+                    "(tenant_id, stream_id, request_id, source, provider, model, "
+                    "status, latency_ms, prompt_tokens, completion_tokens, created_at) "
+                    "VALUES (:tid, :sid, :rid, 'ai-service', :provider, :model, "
+                    ":status, :latency, :ptok, :ctok, now()) "
+                    "ON CONFLICT DO NOTHING"
+                ),
+                {
+                    "tid": ev["tenant_id"],
+                    "sid": ev.get("request_id", ""),
+                    "rid": ev.get("request_id", ""),
+                    "provider": ev.get("provider"),
+                    "model": ev.get("model"),
+                    "status": ev.get("status", 200),
+                    "latency": ev.get("latency_ms", 0),
+                    "ptok": ev.get("prompt_tokens", 0),
+                    "ctok": ev.get("completion_tokens", 0),
+                },
+            )
+            await session.commit()
+    except Exception as exc:
+        log.debug("trace persist failed (non-critical): %s", exc)
 
 
 def _usage(result: dict, key: str) -> int:

@@ -5,12 +5,14 @@ from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import text as sa_text
 
 from .cache import SemanticCache
 from .completions import handle_completions
 from .config import PROVIDER_GEMINI, PROVIDER_OPENAI, Settings
+from .database import create_engine, create_session_factory
 from .providers.gemini_provider import GeminiProvider
 from .providers.mock_provider import MockProvider
 from .providers.openai_provider import OpenAIProvider
@@ -27,6 +29,10 @@ settings = Settings()
 async def lifespan(app: FastAPI):
     rdb = aioredis.from_url(settings.redis_url, decode_responses=True, max_connections=200)
     log.info("connected to redis")
+
+    db_engine = create_engine(settings.database_url)
+    db_sf = create_session_factory(db_engine)
+    log.info("connected to postgres (tomato_ai, read/write/delete)")
 
     providers = {}
     if settings.openai_api_key:
@@ -60,11 +66,13 @@ async def lifespan(app: FastAPI):
     app.state.redis = rdb
     app.state.router = router
     app.state.cache = cache
+    app.state.db = db_sf
 
     yield
 
     for p in router._providers.values():
         await p.close()
+    await db_engine.dispose()
     await rdb.aclose()
 
 
@@ -89,7 +97,7 @@ async def chat_completions(request: Request):
         return denied
     return await handle_completions(
         request, request.app.state.router, request.app.state.cache,
-        request.app.state.redis, settings.guardrails_enabled,
+        request.app.state.redis, request.app.state.db, settings.guardrails_enabled,
     )
 
 
@@ -110,6 +118,63 @@ async def cache_metrics(request: Request):
     metrics["enabled"] = True
     metrics["threshold"] = settings.cache_similarity_threshold
     return metrics
+
+
+@app.get("/traces")
+async def list_traces(
+    request: Request,
+    tenant_id: int = Query(0),
+    limit: int = Query(50, le=200),
+):
+    denied = await _check_internal_token(request)
+    if denied:
+        return denied
+    db = request.app.state.db
+    async with db() as session:
+        await session.execute(
+            sa_text("SELECT set_config('app.tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
+        rows = await session.execute(
+            sa_text(
+                "SELECT request_id, tenant_id, source, provider, model, status, "
+                "latency_ms, prompt_tokens, completion_tokens, created_at "
+                "FROM request_traces ORDER BY created_at DESC LIMIT :lim"
+            ),
+            {"lim": limit},
+        )
+        return {
+            "traces": [dict(r._mapping) for r in rows],
+            "count": rows.rowcount,
+        }
+
+
+@app.delete("/traces")
+async def delete_old_traces(
+    request: Request,
+    tenant_id: int = Query(...),
+    older_than_hours: int = Query(24),
+):
+    denied = await _check_internal_token(request)
+    if denied:
+        return denied
+    db = request.app.state.db
+    async with db() as session:
+        await session.execute(
+            sa_text("SELECT set_config('app.tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
+        result = await session.execute(
+            sa_text(
+                "DELETE FROM request_traces "
+                "WHERE tenant_id = :tid AND created_at < now() - make_interval(hours => :hours) "
+                "RETURNING request_id"
+            ),
+            {"tid": tenant_id, "hours": older_than_hours},
+        )
+        deleted = [r[0] for r in result]
+        await session.commit()
+        return {"deleted_count": len(deleted), "tenant_id": tenant_id}
 
 
 if __name__ == "__main__":
