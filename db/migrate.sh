@@ -30,11 +30,3 @@ for file in migrations/*.sql; do
   run --single-transaction -f "$file" -c "INSERT INTO schema_migrations (name) VALUES ('$name')"
   echo "applied $name"
 done
-
-# Ensure pg_hba allows streaming replication from the read replica.
-HBA=$(run -c "SHOW hba_file")
-if ! grep -q "replication.*replicator" "$HBA" 2>/dev/null; then
-  echo "host replication replicator all md5" >> "$HBA"
-  run -c "SELECT pg_reload_conf()"
-  echo "replication pg_hba entry added"
-fi

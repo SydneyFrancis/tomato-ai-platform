@@ -209,6 +209,7 @@ CREATE TABLE request_traces (                           -- kept 30 days; no prom
   tenant_id         bigint      NOT NULL REFERENCES tenants,  -- 0: unknown API key
   stream_id         text        NOT NULL,               -- Redis stream entry, so re-reading adds nothing
   request_id        text        NOT NULL,
+  trace_id          text        NOT NULL DEFAULT '',      -- correlates calls in one agentic loop
   key_id            text,
   source            text        NOT NULL CHECK (source IN ('gateway', 'ai-service')),
   provider          text,
@@ -224,6 +225,7 @@ CREATE TABLE request_traces (                           -- kept 30 days; no prom
   PRIMARY KEY (tenant_id, stream_id)
 );
 CREATE INDEX ON request_traces (tenant_id, created_at DESC);
+CREATE INDEX ON request_traces (trace_id) WHERE trace_id != '';
 CREATE INDEX ON request_traces USING brin (created_at); -- for the 30-day clean-up
 
 CREATE TABLE audit_events (

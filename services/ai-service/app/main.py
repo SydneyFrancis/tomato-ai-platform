@@ -124,7 +124,8 @@ async def cache_metrics(request: Request):
 async def list_traces(
     request: Request,
     tenant_id: int = Query(0),
-    limit: int = Query(50, le=200),
+    limit: int = Query(50, ge=1, le=200),
+    trace_id: str | None = Query(None),
 ):
     denied = await _check_internal_token(request)
     if denied:
@@ -135,13 +136,18 @@ async def list_traces(
             sa_text("SELECT set_config('app.tenant_id', :tid, true)"),
             {"tid": str(tenant_id)},
         )
+        where = "WHERE 1=1"
+        params: dict = {"lim": limit}
+        if trace_id:
+            where += " AND trace_id = :trc"
+            params["trc"] = trace_id
         rows = await session.execute(
             sa_text(
-                "SELECT request_id, tenant_id, source, provider, model, status, "
+                "SELECT request_id, trace_id, tenant_id, source, provider, model, status, "
                 "latency_ms, prompt_tokens, completion_tokens, created_at "
-                "FROM request_traces ORDER BY created_at DESC LIMIT :lim"
+                f"FROM request_traces {where} ORDER BY created_at DESC LIMIT :lim"
             ),
-            {"lim": limit},
+            params,
         )
         return {
             "traces": [dict(r._mapping) for r in rows],

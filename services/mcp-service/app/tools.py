@@ -25,6 +25,101 @@ SCHEMA_QUERY = text("""
     ORDER BY table_name, ordinal_position
 """)
 
+TOOL_DEFINITIONS = [
+    {
+        "name": "sql_query",
+        "description": (
+            "Execute a read-only SQL query against the Tomato platform database. "
+            "Only SELECT statements are allowed. Results are limited to 100 rows. "
+            "Available tables: tenants, users, tenant_members, api_keys, model_prices, "
+            "prompts, prompt_versions, datasets, dataset_cases, eval_runs, eval_results, "
+            "audit_events, server_meta."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "SQL SELECT query to execute"},
+                "tenant_id": {"type": "integer", "description": "Tenant ID for RLS scope (optional)"},
+                "limit": {"type": "integer", "description": "Max rows to return (1-100, default 50)"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "list_tables",
+        "description": "List all database tables and their column schemas for query planning.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_traces",
+        "description": (
+            "Read trace events from the platform's observability stream. "
+            "Supports filtering by tenant, model, provider, status code, time window, "
+            "and prompt/response content (substring match on first 200 chars). "
+            "Each trace contains: request_id, tenant_id, provider, model, status, "
+            "latency_ms, prompt_tokens, completion_tokens, prompt_preview, response_preview, timestamp."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "integer", "description": "Filter by tenant (0 = all tenants)"},
+                "count": {"type": "integer", "description": "Number of traces to return (default 50)"},
+                "model": {"type": "string", "description": "Filter by model name (e.g. gpt-4o-mini)"},
+                "provider": {"type": "string", "description": "Filter by provider (openai, gemini)"},
+                "status_code": {"type": "integer", "description": "Filter by HTTP status code"},
+                "since_seconds": {"type": "integer", "description": "Only traces from last N seconds"},
+                "prompt_contains": {"type": "string", "description": "Filter traces where prompt preview contains this text (case-insensitive)"},
+                "response_contains": {"type": "string", "description": "Filter traces where response preview contains this text (case-insensitive)"},
+                "trace_id": {"type": "string", "description": "Filter by trace ID to get all calls in an agentic loop"},
+            },
+        },
+    },
+    {
+        "name": "get_analytics",
+        "description": (
+            "Compute latency percentiles (p50/p95/p99), error rates, and request "
+            "distribution by model and provider over a time window."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "integer", "description": "Scope to tenant (0 = all)"},
+                "window_seconds": {"type": "integer", "description": "Time window in seconds (default 3600)"},
+            },
+        },
+    },
+    {
+        "name": "get_eval_results",
+        "description": (
+            "Query evaluation run results including accuracy, safety, truthfulness, "
+            "and judge scores. Optionally filter to a specific run."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "integer", "description": "Tenant that owns the eval runs"},
+                "run_id": {"type": "string", "description": "Specific eval run ID (optional)"},
+                "limit": {"type": "integer", "description": "Max results to return (default 50)"},
+            },
+            "required": ["tenant_id"],
+        },
+    },
+    {
+        "name": "get_team_stats",
+        "description": (
+            "Get a team's budget usage, token consumption, rate limit config, "
+            "and trace event count."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "integer", "description": "Team's tenant ID"},
+            },
+            "required": ["tenant_id"],
+        },
+    },
+]
+
 
 def _validate_sql(sql: str) -> str | None:
     parsed = sqlparse.parse(sql)
@@ -55,10 +150,17 @@ async def sql_query(
     limit = min(max(1, limit), MAX_SQL_ROWS)
     if not re.search(r"\bLIMIT\b", query, re.IGNORECASE):
         query = f"{query.rstrip().rstrip(';')} LIMIT {limit}"
+    try:
+        safe_tid = int(tenant_id) if tenant_id is not None else None
+    except (ValueError, TypeError):
+        return {"error": "tenant_id must be an integer"}
     async with sf() as session:
         await session.execute(text("SET default_transaction_read_only = on"))
-        if tenant_id is not None and tenant_id > 0:
-            await session.execute(text(f"SET app.tenant_id = '{tenant_id}'"))
+        if safe_tid is not None and safe_tid > 0:
+            await session.execute(
+                text("SELECT set_config('app.tenant_id', :tid, true)"),
+                {"tid": str(safe_tid)},
+            )
         try:
             result = await session.execute(text(query))
             columns = list(result.keys())
@@ -94,6 +196,7 @@ async def get_traces(
     since_seconds: int | None = None,
     prompt_contains: str | None = None,
     response_contains: str | None = None,
+    trace_id: str | None = None,
 ) -> dict[str, Any]:
     """Read trace events from Redis streams with filtering.
 
@@ -126,6 +229,8 @@ async def get_traces(
 
     filtered = []
     for entry_id, ev in raw_events:
+        if trace_id and ev.get("trace_id") != trace_id:
+            continue
         if model and ev.get("model") != model:
             continue
         if provider and ev.get("provider") != provider:
@@ -155,6 +260,7 @@ async def get_traces(
             "since_seconds": since_seconds,
             "prompt_contains": prompt_contains,
             "response_contains": response_contains,
+            "trace_id": trace_id,
         },
     }
 
@@ -279,100 +385,4 @@ async def get_team_stats(
     team["inr_used_micro"] = int(budget.get("inr_used_micro", 0))
     trace_count = await rdb.xlen(f"{TRACE_STREAM_PREFIX}{tenant_id}")
     team["trace_event_count"] = trace_count
-    key_result_raw = await rdb.hgetall("tenants")
     return {"team": team}
-
-
-TOOL_DEFINITIONS = [
-    {
-        "name": "sql_query",
-        "description": (
-            "Execute a read-only SQL query against the Tomato platform database. "
-            "Only SELECT statements are allowed. Results are limited to 100 rows. "
-            "Available tables: tenants, users, tenant_members, api_keys, model_prices, "
-            "prompts, prompt_versions, datasets, dataset_cases, eval_runs, eval_results, "
-            "audit_events, server_meta."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "SQL SELECT query to execute"},
-                "tenant_id": {"type": "integer", "description": "Tenant ID for RLS scope (optional)"},
-                "limit": {"type": "integer", "description": "Max rows to return (1-100, default 50)"},
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "list_tables",
-        "description": "List all database tables and their column schemas for query planning.",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "get_traces",
-        "description": (
-            "Read trace events from the platform's observability stream. "
-            "Supports filtering by tenant, model, provider, status code, time window, "
-            "and prompt/response content (substring match on first 200 chars). "
-            "Each trace contains: request_id, tenant_id, provider, model, status, "
-            "latency_ms, prompt_tokens, completion_tokens, prompt_preview, response_preview, timestamp."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tenant_id": {"type": "integer", "description": "Filter by tenant (0 = all tenants)"},
-                "count": {"type": "integer", "description": "Number of traces to return (default 50)"},
-                "model": {"type": "string", "description": "Filter by model name (e.g. gpt-4o-mini)"},
-                "provider": {"type": "string", "description": "Filter by provider (openai, gemini)"},
-                "status_code": {"type": "integer", "description": "Filter by HTTP status code"},
-                "since_seconds": {"type": "integer", "description": "Only traces from last N seconds"},
-                "prompt_contains": {"type": "string", "description": "Filter traces where prompt preview contains this text (case-insensitive)"},
-                "response_contains": {"type": "string", "description": "Filter traces where response preview contains this text (case-insensitive)"},
-            },
-        },
-    },
-    {
-        "name": "get_analytics",
-        "description": (
-            "Compute latency percentiles (p50/p95/p99), error rates, and request "
-            "distribution by model and provider over a time window."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tenant_id": {"type": "integer", "description": "Scope to tenant (0 = all)"},
-                "window_seconds": {"type": "integer", "description": "Time window in seconds (default 3600)"},
-            },
-        },
-    },
-    {
-        "name": "get_eval_results",
-        "description": (
-            "Query evaluation run results including accuracy, safety, truthfulness, "
-            "and judge scores. Optionally filter to a specific run."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tenant_id": {"type": "integer", "description": "Tenant that owns the eval runs"},
-                "run_id": {"type": "string", "description": "Specific eval run ID (optional)"},
-                "limit": {"type": "integer", "description": "Max results to return (default 50)"},
-            },
-            "required": ["tenant_id"],
-        },
-    },
-    {
-        "name": "get_team_stats",
-        "description": (
-            "Get a team's budget usage, token consumption, rate limit config, "
-            "and trace event count."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tenant_id": {"type": "integer", "description": "Team's tenant ID"},
-            },
-            "required": ["tenant_id"],
-        },
-    },
-]

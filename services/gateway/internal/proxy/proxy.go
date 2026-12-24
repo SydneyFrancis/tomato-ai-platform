@@ -42,6 +42,7 @@ const (
 	tomatoPrefix    = "X-Tomato-"
 
 	headerRequestID       = "X-Request-Id"
+	headerTraceID         = "X-Tomato-Trace-Id"
 	headerChaos           = "X-Tomato-Chaos"
 	headerMockScript      = "X-Mock-Script"
 	headerInternal        = "X-Tomato-Internal-Token"
@@ -284,6 +285,9 @@ func (h *Handler) setUpstreamHeaders(upReq, r *http.Request, requestID string, d
 	}
 	if d.RoutingPolicy != "" {
 		upReq.Header.Set(headerRoutingPolicy, d.RoutingPolicy)
+	}
+	if traceID := r.Header.Get(headerTraceID); traceID != "" {
+		upReq.Header.Set(headerTraceID, traceID)
 	}
 }
 

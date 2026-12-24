@@ -84,6 +84,7 @@ async def handle_completions(
     guardrails_enabled: bool,
 ) -> JSONResponse | StreamingResponse:
     request_id = request.headers.get("X-Request-Id", "")
+    trace_id = request.headers.get("X-Tomato-Trace-Id", "")
     tenant_id = int(request.headers.get("X-Tomato-Tenant", PLATFORM_TENANT))
     chaos = request.headers.get("X-Tomato-Chaos", "")
     routing_policy = request.headers.get("X-Tomato-Routing-Policy", "default")
@@ -116,12 +117,12 @@ async def handle_completions(
 
     if req["stream"]:
         return await _stream_response(
-            candidates, provider_body, router, req, request_id, tenant_id,
-            redis_conn, db_sf,
+            candidates, provider_body, router, req, request_id, trace_id,
+            tenant_id, redis_conn, db_sf,
         )
     return await _json_response(
-        candidates, provider_body, router, cache, req, request_id, tenant_id,
-        redis_conn, db_sf, guardrails_enabled,
+        candidates, provider_body, router, cache, req, request_id, trace_id,
+        tenant_id, redis_conn, db_sf, guardrails_enabled,
     )
 
 
@@ -132,6 +133,7 @@ async def _json_response(
     cache: SemanticCache | None,
     req: dict,
     request_id: str,
+    trace_id: str,
     tenant_id: int,
     redis_conn: Any,
     db_sf: Any,
@@ -174,7 +176,8 @@ async def _json_response(
                 asyncio.ensure_future(cache.put(req["model"], req["messages"], result, tenant_id))
 
             trace_event = {
-                "request_id": request_id, "tenant_id": tenant_id,
+                "request_id": request_id, "trace_id": trace_id,
+                "tenant_id": tenant_id,
                 "provider": name, "model": result.get("model", req["model"]),
                 "status": 200, "latency_ms": elapsed,
                 "prompt_tokens": _usage(result, "prompt_tokens"),
@@ -205,6 +208,7 @@ async def _stream_response(
     router: Router,
     req: dict,
     request_id: str,
+    trace_id: str,
     tenant_id: int,
     redis_conn: Any,
     db_sf: Any,
@@ -217,21 +221,24 @@ async def _stream_response(
 
             async def _relay(s=stream, pname=name, t0=start):
                 collected = []
+                stream_status = 200
                 try:
                     async for chunk in s:
                         collected.append(chunk)
                         yield chunk
                     router.record_success(pname)
                 except Exception as exc:
+                    stream_status = 500
                     router.record_failure(pname)
                     log.warning("stream from %s broke: %s", pname, exc)
                 finally:
                     elapsed = (time.monotonic() - t0) * 1000
                     resp_text = _extract_stream_content(collected)
                     trace_event = {
-                        "request_id": request_id, "tenant_id": tenant_id,
+                        "request_id": request_id, "trace_id": trace_id,
+                        "tenant_id": tenant_id,
                         "provider": pname, "model": req["model"],
-                        "status": 200, "latency_ms": elapsed,
+                        "status": stream_status, "latency_ms": elapsed,
                         "prompt_tokens": 0, "completion_tokens": 0,
                         "prompt_preview": _prompt_preview(req["messages"]),
                         "response_preview": resp_text[:TRACE_PREVIEW_CHARS] if resp_text else "",
@@ -343,16 +350,17 @@ async def _persist_trace(db_sf: Any, ev: dict) -> None:
             await session.execute(
                 sa_text(
                     "INSERT INTO request_traces "
-                    "(tenant_id, stream_id, request_id, source, provider, model, "
+                    "(tenant_id, stream_id, request_id, trace_id, source, provider, model, "
                     "status, latency_ms, prompt_tokens, completion_tokens, created_at) "
-                    "VALUES (:tid, :sid, :rid, 'ai-service', :provider, :model, "
+                    "VALUES (:tid, :sid, :rid, :trc, 'ai-service', :provider, :model, "
                     ":status, :latency, :ptok, :ctok, now()) "
                     "ON CONFLICT DO NOTHING"
                 ),
                 {
                     "tid": ev["tenant_id"],
-                    "sid": ev.get("request_id", ""),
+                    "sid": f"{ev.get('request_id', '')}-{ev.get('provider', '')}",
                     "rid": ev.get("request_id", ""),
+                    "trc": ev.get("trace_id", ""),
                     "provider": ev.get("provider"),
                     "model": ev.get("model"),
                     "status": ev.get("status", 200),

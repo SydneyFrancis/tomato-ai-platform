@@ -138,6 +138,7 @@ async def _dispatch(tool_name: str, params: dict):
             since_seconds=params.get("since_seconds"),
             prompt_contains=params.get("prompt_contains"),
             response_contains=params.get("response_contains"),
+            trace_id=params.get("trace_id"),
         )
     if tool_name == "get_analytics":
         return await get_analytics(rdb, params.get("tenant_id", 0), params.get("window_seconds", 3600))

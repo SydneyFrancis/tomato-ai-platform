@@ -39,6 +39,7 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-15432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./db/init-replication.sh:/docker-entrypoint-initdb.d/init-replication.sh:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "tomato_owner", "-d", "tomato"]
       interval: 5s
@@ -56,11 +57,13 @@ services:
       - "-c"
       - |
         until pg_isready -h postgres -U tomato_owner; do sleep 1; done
-        rm -rf /var/lib/postgresql/data/*
-        chown postgres:postgres /var/lib/postgresql/data
-        chmod 700 /var/lib/postgresql/data
-        gosu postgres pg_basebackup -h postgres -U replicator -D /var/lib/postgresql/data -Fp -Xs -R -P
-        gosu postgres bash -c 'echo "hot_standby = on" >> /var/lib/postgresql/data/postgresql.auto.conf'
+        if [ ! -f /var/lib/postgresql/data/standby.signal ]; then
+          rm -rf /var/lib/postgresql/data/*
+          chown postgres:postgres /var/lib/postgresql/data
+          chmod 700 /var/lib/postgresql/data
+          gosu postgres pg_basebackup -h postgres -U replicator -D /var/lib/postgresql/data -Fp -Xs -R -P
+          gosu postgres bash -c 'echo "hot_standby = on" >> /var/lib/postgresql/data/postgresql.auto.conf'
+        fi
         exec gosu postgres postgres -c hot_standby=on
     ports:
       - "127.0.0.1:${POSTGRES_READONLY_PORT:-15433}:5432"
