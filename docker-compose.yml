@@ -94,6 +94,7 @@ services:
       TOMATO_AGENT_MODEL: ${AGENT_MODEL:-gpt-4o-mini}
       TOMATO_SMTP_HOST: ${SMTP_HOST:-}
       TOMATO_SMTP_PORT: ${SMTP_PORT:-587}
+      TOMATO_SMTP_TLS: ${SMTP_TLS:-true}
       TOMATO_SMTP_USER: ${SMTP_USER:-}
       TOMATO_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       TOMATO_SMTP_FROM: ${SMTP_FROM:-noreply@tomato.local}

@@ -133,7 +133,7 @@ class RefundResolutionAgent:
                 except json.JSONDecodeError:
                     args = {}
 
-                result = await self._execute_tool(name, args)
+                result = await self._execute_tool(name, args, tenant_id)
                 result_str = json.dumps(result, default=str)
                 tool_calls_log.append({"tool": name, "args": args, "result": result})
 
@@ -158,17 +158,18 @@ class RefundResolutionAgent:
         resp.raise_for_status()
         return resp.json()
 
-    async def _execute_tool(self, name: str, args: dict) -> Any:
+    async def _execute_tool(self, name: str, args: dict, context_tenant: int) -> Any:
+        tid = args.get("tenant_id", context_tenant)
         if name == "lookup_team":
-            return await self._store.get_team(args["tenant_id"]) or {"error": "team not found"}
+            return await self._store.get_team(tid) or {"error": "team not found"}
         if name == "search_failed_requests":
-            return await self._search_failed(args["tenant_id"], args.get("count", 50))
+            return await self._search_failed(tid, args.get("count", 50))
         if name == "issue_refund":
-            return await self._issue_refund(args["tenant_id"], args["tokens"], args["reason"])
+            return await self._issue_refund(tid, args.get("tokens", 0), args.get("reason", ""))
         if name == "list_refund_history":
             from .refund_agent import RefundAgent
             ra = RefundAgent(self._store.r)
-            return await ra.list_refunds([args["tenant_id"]], args.get("count", 20))
+            return await ra.list_refunds([tid], args.get("count", 20))
         return {"error": f"unknown tool: {name}"}
 
     async def _search_failed(self, tenant_id: int, count: int) -> list[dict]:

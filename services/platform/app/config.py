@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     # SMTP for budget alerts. Leave smtp_host empty to disable email sending.
     smtp_host: str = ""
     smtp_port: int = 587
+    smtp_tls: bool = True
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from: str = "noreply@tomato.local"

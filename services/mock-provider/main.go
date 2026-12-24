@@ -69,9 +69,16 @@ func parseScript(h string) *mockScript {
 	return &s
 }
 
+type messageToolCall struct {
+	Function struct {
+		Name string `json:"name"`
+	} `json:"function"`
+}
+
 type message struct {
-	Role    string `json:"role"`
-	Content any    `json:"content"`
+	Role      string            `json:"role"`
+	Content   any               `json:"content"`
+	ToolCalls []messageToolCall `json:"tool_calls,omitempty"`
 }
 
 type tool struct {
@@ -157,7 +164,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		promptTokens = *script.PromptTokens
 	}
 
-	useTool := len(req.Tools) > 0 && req.Messages[len(req.Messages)-1].Role != "tool"
+	useTool := len(req.Tools) > 0 && nextToolIndex(req.Messages, req.Tools) >= 0
 	if script != nil && script.ToolCall != nil {
 		useTool = true
 	}
@@ -168,6 +175,8 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	words := replyWords
 	if script != nil && script.Reply != "" {
 		words = strings.Fields(script.Reply)
+	} else if !useTool && looksLikeJudge(req.Messages) {
+		words = []string{"0.85"}
 	}
 
 	completionTokens := len(words)
@@ -202,8 +211,8 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 			if script != nil && script.ToolCall != nil {
 				tcName = script.ToolCall.Name
 				tcArgs = script.ToolCall.Arguments
-			} else if len(req.Tools) > 0 {
-				tcName = req.Tools[0].Function.Name
+			} else if idx := nextToolIndex(req.Messages, req.Tools); idx >= 0 {
+				tcName = req.Tools[idx].Function.Name
 			}
 			msg = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{toolCall(tcName, tcArgs, true)}}
 			finish = "tool_calls"
@@ -241,8 +250,8 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		if script != nil && script.ToolCall != nil {
 			tcName = script.ToolCall.Name
 			tcArgs = script.ToolCall.Arguments
-		} else if len(req.Tools) > 0 {
-			tcName = req.Tools[0].Function.Name
+		} else if idx := nextToolIndex(req.Messages, req.Tools); idx >= 0 {
+			tcName = req.Tools[idx].Function.Name
 		}
 		call := toolCall(tcName, "", true)
 		if !send(delta(map[string]any{"role": "assistant", "tool_calls": []any{call}}, nil), nullUsage) {
@@ -278,6 +287,35 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	_ = rc.Flush()
+}
+
+func looksLikeJudge(msgs []message) bool {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if s, ok := msgs[i].Content.(string); ok && msgs[i].Role == "user" {
+			return strings.HasSuffix(strings.TrimSpace(s), "Score:")
+		}
+	}
+	return false
+}
+
+func nextToolIndex(msgs []message, tools []tool) int {
+	if len(tools) == 0 {
+		return -1
+	}
+	called := map[string]bool{}
+	for _, m := range msgs {
+		if m.Role == "assistant" {
+			for _, tc := range m.ToolCalls {
+				called[tc.Function.Name] = true
+			}
+		}
+	}
+	for i, t := range tools {
+		if !called[t.Function.Name] {
+			return i
+		}
+	}
+	return -1
 }
 
 func toolCall(name, arguments string, withIndex bool) map[string]any {

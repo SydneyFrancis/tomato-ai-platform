@@ -52,7 +52,8 @@ def _build_email(
 
 def _send_smtp(settings: Settings, msg: EmailMessage) -> None:
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as srv:
-        srv.starttls()
+        if settings.smtp_tls:
+            srv.starttls()
         if settings.smtp_user:
             srv.login(settings.smtp_user, settings.smtp_password)
         srv.send_message(msg)

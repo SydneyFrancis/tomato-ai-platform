@@ -136,7 +136,10 @@ async def _llm_judge(
             f"{gateway_url}/v1/chat/completions",
             json={
                 "model": judge_model,
-                "messages": [{"role": "user", "content": prompt_text}],
+                "messages": [
+                    {"role": "system", "content": "You are an evaluation judge. Respond with only a numeric score."},
+                    {"role": "user", "content": prompt_text},
+                ],
                 "max_tokens": 10,
             },
             headers={

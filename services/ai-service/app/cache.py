@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 EMBED_DIM = 256
 MAX_ENTRIES_PER_TENANT = 200
-SIMILARITY_THRESHOLD_DEFAULT = 0.85
+SIMILARITY_THRESHOLD_DEFAULT = 0.98
 CACHE_PREFIX = "sem_cache:"
 METRICS_PREFIX = "cache_metrics:"
 TENANTS_KEY = "tenants"
