@@ -9,9 +9,11 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text as sa_text
 
+from . import otel_exporter
 from .cache import SemanticCache
 from .completions import handle_completions
 from .config import PROVIDER_GEMINI, PROVIDER_OPENAI, Settings
+from .health_checker import HealthChecker
 from .database import create_engine, create_session_factory
 from .providers.gemini_provider import GeminiProvider
 from .providers.mock_provider import MockProvider
@@ -55,13 +57,31 @@ async def lifespan(app: FastAPI):
     }
     rate_limiter = ProviderRateLimiter(rdb, rpm_limits)
 
+    health_checker = None
+    if settings.health_check_enabled:
+        health_checker = HealthChecker(providers, interval=settings.health_check_interval_seconds)
+
     default = settings.default_provider if settings.default_provider in providers else next(iter(providers))
-    router = Router(providers, default, rate_limiter=rate_limiter)
+    router = Router(providers, default, rate_limiter=rate_limiter, health_checker=health_checker)
 
     cache = None
     if settings.cache_enabled:
-        cache = SemanticCache(rdb, threshold=settings.cache_similarity_threshold)
-        log.info("semantic cache enabled (threshold=%.2f)", settings.cache_similarity_threshold)
+        cache = SemanticCache(
+            rdb,
+            threshold=settings.cache_similarity_threshold,
+            shared_cache_enabled=settings.shared_cache_enabled,
+        )
+        log.info(
+            "semantic cache enabled (threshold=%.2f, shared=%s)",
+            settings.cache_similarity_threshold,
+            settings.shared_cache_enabled,
+        )
+
+    if settings.otel_enabled:
+        otel_exporter.init(settings.otel_endpoint)
+
+    if health_checker:
+        health_checker.start()
 
     app.state.redis = rdb
     app.state.router = router
@@ -70,6 +90,8 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    if health_checker:
+        await health_checker.stop()
     for p in router._providers.values():
         await p.close()
     await db_engine.dispose()
@@ -104,6 +126,18 @@ async def chat_completions(request: Request):
 @app.get("/health")
 async def health():
     return {"status": "ok", "service": "ai-service"}
+
+
+@app.get("/health/providers")
+async def provider_health(request: Request):
+    denied = await _check_internal_token(request)
+    if denied:
+        return denied
+    router = request.app.state.router
+    return {
+        "providers": router.health_states(),
+        "breakers": router.breaker_states(),
+    }
 
 
 @app.get("/cache/metrics")

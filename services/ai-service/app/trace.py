@@ -15,6 +15,7 @@ except ImportError:
 
 import redis.asyncio as aioredis
 
+from . import otel_exporter
 from .config import PLATFORM_TENANT
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ async def _do_emit(r: aioredis.Redis, event: dict[str, Any]) -> None:
     try:
         stream = f"{STREAM_PREFIX}{event.get('tenant_id', PLATFORM_TENANT)}"
         await r.xadd(stream, {"data": _dumps(event)}, maxlen=MAX_EVENTS_PER_TENANT)
+        otel_exporter.emit_span(event)
     except Exception:
         log.exception("failed to emit trace event")
 

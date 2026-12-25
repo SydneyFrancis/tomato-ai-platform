@@ -9,6 +9,7 @@ const links = [
   { to: "/pricing", label: "Pricing", needs: "team" },
   { to: "/prompts", label: "Prompts", needs: "team" },
   { to: "/evals", label: "Evals", needs: "team" },
+  { to: "/playground", label: "Playground", needs: "team" },
   { to: "/users", label: "Users", needs: "platform admin" },
 ];
 

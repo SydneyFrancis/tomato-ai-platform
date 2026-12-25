@@ -13,6 +13,13 @@ ALERT_STREAM = "budget.alerts"
 ALERT_CONSUMER_GROUP = "platform"
 ALERT_CONSUMER_NAME = "alerts-0"
 
+ANOMALY_STREAM = "budget.anomalies"
+ANOMALY_CONSUMER_GROUP = "platform"
+ANOMALY_CONSUMER_NAME = "anomaly-0"
+ANOMALY_SPEND_KEY_PREFIX = "anomaly:spend:"
+ANOMALY_WINDOW_HOURS = 24
+ANOMALY_SPIKE_RATIO = 2.5
+
 
 class Settings(BaseSettings):
     listen_port: int = 8001

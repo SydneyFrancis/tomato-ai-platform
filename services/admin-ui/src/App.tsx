@@ -6,6 +6,7 @@ import AcceptLink from "./pages/AcceptLink";
 import Dashboard from "./pages/Dashboard";
 import Evals from "./pages/Evals";
 import Login from "./pages/Login";
+import Playground from "./pages/Playground";
 import Pricing from "./pages/Pricing";
 import Prompts from "./pages/Prompts";
 import TeamDetail from "./pages/TeamDetail";
@@ -45,6 +46,7 @@ export default function App() {
             <Route path="/pricing" element={<InTenant><Pricing /></InTenant>} />
             <Route path="/prompts" element={<InTenant><Prompts /></InTenant>} />
             <Route path="/evals" element={<InTenant><Evals /></InTenant>} />
+            <Route path="/playground" element={<InTenant><Playground /></InTenant>} />
             <Route path="/users" element={<AdminOnly><Users /></AdminOnly>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>

@@ -70,7 +70,7 @@
 
 ## Data Architecture
 
-### Three databases, three concerns
+### Four stores, four concerns
 
 ```
 ┌──────────────────────────────────────────────────────────┐
@@ -293,6 +293,7 @@ React 18 + TypeScript + Tailwind CSS single-page application.
 | Pricing | Per-model pricing (micro-INR/1K tokens), input and output rates |
 | Prompts | Create, list, edit with automatic version incrementing, promote versions |
 | Evals | Create datasets, start eval runs, view accuracy/latency/token summaries |
+| Playground | Interactive chat with model selector, prompt templates, variable substitution |
 
 Served by nginx in production (Docker). API calls proxied to platform service. Auth state managed via React context with tenant switching.
 
@@ -314,7 +315,7 @@ People sign in to the portal; applications use API keys. The two never mix: a se
 docker compose up -d --build
 ```
 
-Eight containers: redis, postgres, migrate, mock-provider, ai-service, platform, gateway, admin-ui. Services communicate over Docker network. Ports bound to 127.0.0.1 for host debugging.
+Ten containers: redis, postgres, postgres-replica, migrate, mock-provider, ai-service, platform, gateway, mcp-service, admin-ui. Services communicate over Docker network. Ports bound to 127.0.0.1 for host debugging.
 
 ### Production
 

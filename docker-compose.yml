@@ -136,7 +136,8 @@ services:
       TOMATO_REDIS_URL: redis://redis:6379/0
       TOMATO_DATABASE_URL: postgresql://tomato_platform:${PLATFORM_DB_PASSWORD:-localdev}@postgres:5432/tomato
       TOMATO_JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
-      TOMATO_PORTAL_ORIGIN: http://localhost:${ADMIN_UI_PORT:-3000}
+      # The exact address in the browser. Any other origin gets a 403 at login.
+      TOMATO_PORTAL_ORIGIN: ${PORTAL_ORIGIN:-http://localhost:${ADMIN_UI_PORT:-3000}}
       TOMATO_COOKIE_SECURE: "false"  # plain HTTP on localhost only
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}

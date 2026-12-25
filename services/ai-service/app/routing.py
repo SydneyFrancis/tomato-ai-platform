@@ -16,6 +16,7 @@ from .config import (
     PROVIDER_RANK_FASTEST,
     PROVIDER_RANK_QUALITY,
 )
+from .health_checker import HealthChecker
 from .providers.base import Provider
 from .providers.circuit_breaker import CircuitBreaker
 from .providers.rate_limiter import ProviderRateLimiter
@@ -29,6 +30,7 @@ class Router:
         providers: dict[str, Provider],
         default: str = PROVIDER_OPENAI,
         rate_limiter: ProviderRateLimiter | None = None,
+        health_checker: HealthChecker | None = None,
     ):
         self._providers = providers
         self._breakers: dict[str, CircuitBreaker] = {
@@ -36,6 +38,7 @@ class Router:
         }
         self._default = default
         self._rate_limiter = rate_limiter
+        self._health_checker = health_checker
 
     def resolve_model(self, model: str) -> str:
         if not model or model == "auto":
@@ -69,7 +72,8 @@ class Router:
             if name not in order:
                 order.append(name)
 
-        result = []
+        healthy = []
+        degraded = []
         for name in order:
             if chaos_fail and name == chaos_fail:
                 log.info("chaos: skipping provider %s", name)
@@ -83,7 +87,12 @@ class Router:
                 continue
             if self._rate_limiter and not await self._rate_limiter.acquire(name):
                 continue
-            result.append((name, provider))
+            if self._health_checker and not self._health_checker.is_healthy(name):
+                log.warning("health check: %s unhealthy, deprioritising", name)
+                degraded.append((name, provider))
+                continue
+            healthy.append((name, provider))
+        result = healthy + degraded
         if policy != "default":
             log.info("routing policy=%s, order=%s", policy, [n for n, _ in result])
         return result
@@ -102,3 +111,8 @@ class Router:
 
     def breaker_states(self) -> list[dict[str, Any]]:
         return [b.to_dict() for b in self._breakers.values()]
+
+    def health_states(self) -> list[dict[str, Any]]:
+        if self._health_checker:
+            return self._health_checker.all_health()
+        return []

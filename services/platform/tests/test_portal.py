@@ -594,7 +594,8 @@ def test_user_without_a_team_can_sign_in_but_sees_nothing(admin, join):
 
 def test_every_tenant_table_is_named_after_its_tenant(two_tenants, admin):
     not_tenant_owned = ("tenants", "tenant_sequence", "apikey:", "price:", "root_user", "user:", "user_email:",
-                        "user_link:", "users", "login_fail", "budget.alerts", "alerted:")
+                        "user_link:", "users", "login_fail", "budget.alerts", "budget.anomalies", "alerted:",
+                        "anomaly:", "sem_cache:shared")
     keys = [k for k in run(admin, app.state.services.store.r.keys, "*") if not k.startswith(not_tenant_owned)]
     assert keys and all(k.split(":")[1] in (str(ADS), str(SEARCH), str(PLATFORM)) for k in keys), keys
 

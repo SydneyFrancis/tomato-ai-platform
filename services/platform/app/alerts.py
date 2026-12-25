@@ -13,7 +13,12 @@ from email.message import EmailMessage
 
 import redis.asyncio as aioredis
 
-from .config import ALERT_CONSUMER_GROUP, ALERT_CONSUMER_NAME, ALERT_STREAM, MICRO_INR, Settings
+from . import anomaly as anomaly_mod
+from .config import (
+    ALERT_CONSUMER_GROUP, ALERT_CONSUMER_NAME, ALERT_STREAM,
+    ANOMALY_CONSUMER_GROUP, ANOMALY_CONSUMER_NAME, ANOMALY_STREAM,
+    MICRO_INR, Settings,
+)
 from .user_store import UserStore
 
 log = logging.getLogger(__name__)
@@ -148,3 +153,117 @@ async def run_alert_worker(
                 await rdb.xack(ALERT_STREAM, ALERT_CONSUMER_GROUP, msg_id)
 
     log.info("alert worker stopped")
+
+
+def _build_anomaly_email(
+    *,
+    to: str,
+    from_addr: str,
+    team_name: str,
+    hour_spend: int,
+    avg_hourly: int,
+    ratio: str,
+) -> EmailMessage:
+    subject = f"[Tomato] Cost spike: {team_name} spending {ratio}x normal rate"
+    body = (
+        f"Team \"{team_name}\" spent {_format_inr(hour_spend)} in the last hour, "
+        f"which is {ratio}x the rolling average of {_format_inr(avg_hourly)}/hr.\n\n"
+        "This may indicate a runaway loop or unexpected traffic surge.\n\n"
+        "Review usage in the Tomato admin portal."
+    )
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = from_addr
+    msg["To"] = to
+    msg.set_content(body)
+    return msg
+
+
+async def _process_anomaly(
+    settings: Settings,
+    users: UserStore,
+    *,
+    tenant_id: int,
+    hour_spend_micro: int,
+    avg_hourly_micro: int,
+    ratio: str,
+) -> None:
+    if not settings.smtp_host:
+        log.info("anomaly: team %d spike %sx but SMTP not configured", tenant_id, ratio)
+        return
+
+    members = await users.members(tenant_id)
+    owners = [uid for uid, role in members.items() if role == OWNER_ROLE]
+    if not owners:
+        return
+
+    team_name = f"team-{tenant_id}"
+    for uid in owners:
+        user = await users.get(uid)
+        if not user or not user.email:
+            continue
+        msg = _build_anomaly_email(
+            to=user.email,
+            from_addr=settings.smtp_from,
+            team_name=team_name,
+            hour_spend=hour_spend_micro,
+            avg_hourly=avg_hourly_micro,
+            ratio=ratio,
+        )
+        try:
+            await asyncio.to_thread(_send_smtp, settings, msg)
+            log.info("anomaly: sent spike email to %s for team %d", user.email, tenant_id)
+        except Exception:
+            log.exception("anomaly: failed to send email to %s", user.email)
+
+
+async def run_anomaly_worker(
+    rdb: aioredis.Redis,
+    settings: Settings,
+    users: UserStore,
+    *,
+    shutdown: asyncio.Event,
+) -> None:
+    try:
+        await rdb.xgroup_create(ANOMALY_STREAM, ANOMALY_CONSUMER_GROUP, id="0", mkstream=True)
+    except aioredis.ResponseError as exc:
+        if "BUSYGROUP" not in str(exc):
+            raise
+
+    log.info("anomaly worker started, listening on %s", ANOMALY_STREAM)
+
+    while not shutdown.is_set():
+        try:
+            entries = await rdb.xreadgroup(
+                ANOMALY_CONSUMER_GROUP, ANOMALY_CONSUMER_NAME,
+                {ANOMALY_STREAM: ">"}, count=10, block=2000,
+            )
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            log.exception("anomaly worker: read error, backing off")
+            await asyncio.sleep(5)
+            continue
+
+        if not entries:
+            continue
+
+        for stream_name, messages in entries:
+            for msg_id, fields in messages:
+                try:
+                    tenant_id = int(fields.get("tenant_id", 0))
+                    hour_spend = int(fields.get("hour_spend_micro", 0))
+                    avg_hourly = int(fields.get("avg_hourly_micro", 0))
+                    ratio = fields.get("ratio", "0")
+                    await _process_anomaly(
+                        settings, users,
+                        tenant_id=tenant_id,
+                        hour_spend_micro=hour_spend,
+                        avg_hourly_micro=avg_hourly,
+                        ratio=ratio,
+                    )
+                except Exception:
+                    log.exception("anomaly worker: failed processing %s", msg_id)
+                await rdb.xack(ANOMALY_STREAM, ANOMALY_CONSUMER_GROUP, msg_id)
+
+    log.info("anomaly worker stopped")

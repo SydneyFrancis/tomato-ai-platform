@@ -92,9 +92,9 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
 | Service | Language | Port | Responsibility |
 |---------|----------|------|----------------|
 | **Gateway** | Go | 8080 | API key auth, per-key RPM rate limiting, per-team budget admission, SSE relay, async budget settlement, trace emission |
-| **AI Service** | Python 3.12 | 8000 | PII redaction, topic guardrails, semantic cache, multi-provider routing with circuit breaker and fallback, JSON schema validation |
-| **Platform** | Python 3.12 | 8001 | JWT session auth, RBAC, team/key/user CRUD, budget management, prompt versioning, eval runner, dashboard analytics, refund agent, audit log |
-| **Admin UI** | React 18 / TS | 3000 | SPA dashboard: real-time metrics (p50/p95/p99 latency, error rate, by-team/provider/model breakdowns), team management, prompt editor, eval harness |
+| **AI Service** | Python 3.12 | 8000 | PII redaction, topic guardrails, semantic cache (per-tenant + cross-team shared), multi-provider routing with circuit breaker, health checks, and fallback, JSON schema validation, OpenTelemetry export |
+| **Platform** | Python 3.12 | 8001 | JWT session auth, RBAC, team/key/user CRUD, budget management, prompt versioning, eval runner, dashboard analytics, refund agent, cost anomaly detection, audit log |
+| **Admin UI** | React 18 / TS | 3000 | SPA dashboard: real-time metrics (p50/p95/p99 latency, error rate, by-team/provider/model breakdowns), team management, prompt editor, eval harness, prompt playground |
 | **MCP Service** | Python 3.12 | 8002 | Model Context Protocol server with 6 tools (sql_query, get_traces, get_analytics, get_eval_results, get_team_stats, get_schema), SQL guardrails, read-only DB access |
 
 ### Data Stores
@@ -304,6 +304,7 @@ Session-based (JWT cookie from `POST /api/auth/login`). Every route and the acce
 | POST | `/api/refunds/{id}` | Manual refund |
 | GET | `/api/refunds` | Refund log |
 | GET | `/api/audit` | Audit log |
+| POST | `/api/playground/completions` | Proxy chat completions to AI service (playground) |
 
 </details>
 
@@ -367,6 +368,7 @@ Each team is a **tenant** with an auto-assigned numeric ID. Users hold roles per
 | **Pricing** | Per-model pricing in micro-INR/1K tokens, input and output rates |
 | **Prompts** | Create and edit with automatic version incrementing, promote versions, render with variables |
 | **Evals** | Create datasets, run evals across prompt versions and models, view accuracy/latency/token summaries |
+| **Playground** | Interactive chat UI with model selector, prompt template picker, variable substitution, proxied completions |
 
 ---
 
@@ -378,7 +380,7 @@ Each team is a **tenant** with an auto-assigned numeric ID. Users hold roles per
 # AI service (23 tests: routing, circuit breaker, guardrails, JSON validation)
 cd services/ai-service && python -m pytest tests/ -v
 
-# Platform service (116 tests: auth, RBAC, teams, keys, budgets, prompts, evals, access control)
+# Platform service (117 tests: auth, RBAC, teams, keys, budgets, prompts, evals, playground, access control)
 cd services/platform && pip install -r requirements-dev.txt && python -m pytest tests/ -v
 
 # DB schema tests
@@ -440,8 +442,10 @@ tomato-ai-platform/
 │   │   │   ├── completions.py    #   Core handler: guardrails -> cache -> route -> respond
 │   │   │   ├── routing.py        #   Policy-based routing with circuit breaker
 │   │   │   ├── guardrails.py     #   PII regex patterns, blocked topic detection
-│   │   │   ├── cache.py          #   Trigram-hash semantic cache (256-d vectors)
+│   │   │   ├── cache.py          #   Trigram-hash semantic cache (256-d vectors) + cross-team shared cache
 │   │   │   ├── json_validator.py #   JSON schema validation with LLM repair
+│   │   │   ├── otel_exporter.py  #   OpenTelemetry span export (opt-in OTLP gRPC)
+│   │   │   ├── health_checker.py #   Proactive provider health pings (30s interval)
 │   │   │   ├── providers/        #   OpenAI, Gemini, Mock provider adapters
 │   │   │   └── config.py         #   Pydantic settings
 │   │   └── tests/                #   23 unit tests
@@ -459,16 +463,17 @@ tomato-ai-platform/
 │   │   │   ├── eval_runner.py    #   Async eval with accuracy + LLM judge scoring
 │   │   │   ├── refund_agent.py   #   Auto/manual refund for provider errors
 │   │   │   ├── resolution_agent.py #  LLM-powered refund resolution (tool-calling)
-│   │   │   ├── routes/           #   13 route modules (auth, teams, keys, etc.)
+│   │   │   ├── anomaly.py        #   Cost anomaly detection (2.5x spend spike alerts)
+│   │   │   ├── routes/           #   14 route modules (auth, teams, keys, playground, etc.)
 │   │   │   ├── create_admin.py   #   CLI: claim root account
 │   │   │   └── create_demo.py    #   CLI: create demo team + user
-│   │   └── tests/                #   116 unit tests
+│   │   └── tests/                #   117 unit tests
 │   │
 │   ├── admin-ui/                 # React 18 + TypeScript + Tailwind CSS
 │   │   └── src/
 │   │       ├── api.ts            #   Typed API client (28 endpoints)
 │   │       ├── session.tsx       #   Auth state + tenant switching
-│   │       ├── pages/            #   Dashboard, Teams, Users, Pricing, Prompts, Evals
+│   │       ├── pages/            #   Dashboard, Teams, Users, Pricing, Prompts, Evals, Playground
 │   │       └── components/       #   Layout, StatCard, Members, AuthCard, etc.
 │   │
 │   └── mcp-service/              # Python - Model Context Protocol server
@@ -506,12 +511,12 @@ tomato-ai-platform/
 | Service | Language | Lines |
 |---------|----------|-------|
 | Gateway | Go + Lua | ~1,100 |
-| AI Service | Python | ~1,100 |
-| Platform | Python | ~3,700 |
+| AI Service | Python | ~1,300 |
+| Platform | Python | ~3,800 |
 | Admin UI | TypeScript/React | ~1,800 |
 | MCP Service | Python | ~200 |
 | DB Schema | SQL | ~285 |
-| **Total** | | **~8,200** |
+| **Total** | | **~8,500** |
 
 ---
 
@@ -598,6 +603,11 @@ One deployment serves all teams. The tenant is the team, identified by a numeric
 | **G2** | Load test (p95 < 50ms) | 50 concurrent requests: p95 = 2.8ms gateway overhead | Done |
 | **Bonus** | MCP server | Model Context Protocol server with 6 tools over the platform data, backed by read replica with SQL guardrails | Done |
 | **Bonus** | Agentic loop tracing | `X-Tomato-Trace-Id` header correlates all calls in an agent loop across Redis Streams and Postgres | Done |
+| **Bonus** | OpenTelemetry export | Opt-in OTLP gRPC span export for every LLM call (request_id, provider, model, latency, tokens) | Done |
+| **Bonus** | Cost anomaly detection | Per-team hourly spend tracking in Redis sorted sets, 2.5x spike alerts via email | Done |
+| **Bonus** | Provider health checks | Proactive 30s pings to each provider, unhealthy providers deprioritized in routing | Done |
+| **Bonus** | Cross-team shared cache | Shared semantic cache layer checked on per-tenant miss, multiplies cache hit rate across teams | Done |
+| **Bonus** | Prompt playground | Admin UI chat interface with model selector, prompt templates, variable substitution, proxied completions | Done |
 
 ---
 
