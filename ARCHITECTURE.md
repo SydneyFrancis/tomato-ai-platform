@@ -328,6 +328,8 @@ Uses Caddy as reverse proxy with automatic HTTPS. Single server deployment (all 
 ```
 Routing:
   /v1/*            -> gateway:8080
+  /mcp             -> mcp-service:8002
+  /tools, /tools/* -> mcp-service:8002
   /api/*  /auth/*  -> platform:8001
   /                -> admin-ui static (SPA)
 ```

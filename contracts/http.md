@@ -91,3 +91,26 @@ provider.
 
 When `TOMATO_TEST_HOOKS=0` (default), the gateway strips `X-Mock-Script`
 before forwarding.
+
+## Public (served by mcp-service)
+
+Read-only MCP server for external AI agents. Auth: `Authorization: Bearer <internal_token>`.
+
+### HTTP REST
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/tools` | List all 6 tool definitions |
+| `POST` | `/tools/{name}` | Invoke a tool by name |
+| `GET` | `/health` | Health check |
+
+### MCP JSON-RPC
+
+`POST /mcp`: Standard Model Context Protocol JSON-RPC 2.0 endpoint.
+
+| Method | Description |
+|---|---|
+| `tools/list` | List available tools |
+| `tools/call` | Invoke a tool (`name` + `arguments`) |
+
+Tools: `sql_query`, `list_tables`, `get_traces`, `get_analytics`, `get_eval_results`, `get_team_stats`.
