@@ -417,8 +417,9 @@ python3 tests/e2e_test.py
 
 Gateway overhead measured on a 1 OCPU / 8 GB VM running all 10 containers.
 p50 is consistently ~2 ms. p95 varies with VM scheduling contention under 50
-concurrent connections: passes the 50 ms target on most runs but can exceed it
-on a loaded VM.
+concurrent connections: non-streaming passes the 50 ms target on most runs;
+streaming exceeds it roughly half the time due to SSE relay overhead on a
+single vCPU. On a 2+ OCPU instance both would pass consistently.
 
 ---
 
