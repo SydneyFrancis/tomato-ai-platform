@@ -208,6 +208,7 @@ services:
     image: caddy:2-alpine
     ports:
       - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     depends_on:

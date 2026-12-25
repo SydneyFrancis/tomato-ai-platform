@@ -1,4 +1,4 @@
-:80 {
+(routes) {
 	handle /v1/* {
 		reverse_proxy gateway:8080
 	}
@@ -11,4 +11,13 @@
 	handle {
 		reverse_proxy admin-ui:3000
 	}
+}
+
+:80 {
+	import routes
+}
+
+:443 {
+	tls internal
+	import routes
 }
