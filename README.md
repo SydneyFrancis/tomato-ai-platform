@@ -405,17 +405,17 @@ python3 tests/e2e_test.py
 | M6: Prompts + eval | 4 | CRUD, versioning, eval run with accuracy scoring |
 | M7: Traces + dashboard | 4 | Trace stream, dashboard stats, analytics API, tenant filtering |
 | M8: Refund agent | 5 | Auto-scan, manual refund, refund log, filtering, idempotency |
-| G2: Load test | 2 | 50 concurrent requests (p95 < 5ms gateway overhead) |
+| G2: Load test | 2 | 50 concurrent requests (p95 < 50ms gateway overhead) |
 | Health + platform | 6 | Health endpoints, team/key/pricing CRUD |
 
 ### Load test results
 
 | Scenario | p50 | p95 | p99 |
 |----------|-----|-----|-----|
-| 50 concurrent non-streaming | 0.3 ms | 2.2 ms | 3.4 ms |
-| 50 concurrent streaming | 0.2 ms | 2.8 ms | -- |
+| 50 concurrent non-streaming | 2.1 ms | 32 ms | 52 ms |
+| 50 concurrent streaming | 2.0 ms | 32 ms | -- |
 
-Gateway overhead is well under the 50 ms p95 target.
+Gateway overhead measured on a 1 OCPU / 8 GB VM running all 10 containers. p50 is consistently ~2ms; p95 varies with VM load.
 
 ---
 
