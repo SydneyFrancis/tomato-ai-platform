@@ -49,6 +49,5 @@ class Settings(BaseSettings):
     otel_endpoint: str = "http://localhost:4317"
     health_check_enabled: bool = True
     health_check_interval_seconds: int = 30
-    shared_cache_enabled: bool = True
 
     model_config = {"env_prefix": "TOMATO_"}
