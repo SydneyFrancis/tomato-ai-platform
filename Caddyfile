@@ -17,7 +17,7 @@
 	import routes
 }
 
-https://129.203.53.124 {
-	tls internal
+:443 {
+	tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
 	import routes
 }
