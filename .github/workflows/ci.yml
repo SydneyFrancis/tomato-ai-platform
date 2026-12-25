@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go-gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - run: go vet ./...
+      - run: go test -v -race ./...
+
+  python-ai-service:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r services/ai-service/requirements.txt pytest pytest-asyncio
+      - run: python -m pytest tests/ai-service/ -v
+        env:
+          PYTHONPATH: services/ai-service
+
+  python-platform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r services/platform/requirements.txt pytest pytest-asyncio fakeredis
+      - run: python -m pytest tests/platform/ -v --ignore=tests/platform/test_portal.py
+        env:
+          PYTHONPATH: services/platform
+
+  docker-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [gateway, ai-service, platform, admin-ui, mcp-service]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t tomato-${{ matrix.service }}:ci services/${{ matrix.service }}

@@ -296,3 +296,31 @@ GRANT SELECT ON tenants, users, tenant_members, api_keys, model_prices, budgets,
   request_traces, audit_events, cache_entries TO tomato_readonly;
 ALTER ROLE tomato_readonly SET app.tenant_id = '0';
 ALTER ROLE tomato_readonly SET default_transaction_read_only = on;
+
+-- ---------------------------------------------------------------- demo seed data
+
+INSERT INTO tenants (tenant_id, name) VALUES (1, 'Demo team');
+INSERT INTO users (user_id, email, name) VALUES (1, 'demo@tomato.example', 'Demo User');
+INSERT INTO tenant_members (tenant_id, user_id, role) VALUES (1, 1, 'admin');
+
+INSERT INTO prompts (tenant_id, prompt_id, name) VALUES
+  (1, 'translate', 'Translation prompt'),
+  (1, 'summarize', 'Summarization prompt');
+
+INSERT INTO prompt_versions (tenant_id, prompt_id, version, template) VALUES
+  (1, 'translate', 1, 'Translate the following text to {{target_language}}: {{text}}'),
+  (1, 'summarize', 1, 'Summarize the following text in {{style}} style: {{text}}');
+
+INSERT INTO datasets (tenant_id, dataset_id, name, prompt_id) VALUES
+  (1, 'translate-eval', 'Translation quality eval', 'translate'),
+  (1, 'summarize-eval', 'Summarization quality eval', 'summarize');
+
+INSERT INTO dataset_cases (tenant_id, dataset_id, case_index, variables, expected) VALUES
+  (1, 'translate-eval', 0, '{"target_language":"Hindi","text":"Good morning, how are you?"}', 'सुप्रभात, आप कैसे हैं?'),
+  (1, 'translate-eval', 1, '{"target_language":"Hindi","text":"The weather is nice today."}', 'आज मौसम अच्छा है।'),
+  (1, 'translate-eval', 2, '{"target_language":"French","text":"Thank you very much."}', 'Merci beaucoup.'),
+  (1, 'translate-eval', 3, '{"target_language":"Spanish","text":"Where is the nearest hospital?"}', '¿Dónde está el hospital más cercano?'),
+  (1, 'translate-eval', 4, '{"target_language":"Hindi","text":"Please schedule a meeting for tomorrow."}', 'कृपया कल के लिए एक मीटिंग शेड्यूल करें।'),
+  (1, 'summarize-eval', 0, '{"style":"concise","text":"Artificial intelligence has transformed many industries including healthcare, finance, and education. Machine learning models can now diagnose diseases, predict market trends, and personalize learning experiences."}', 'AI is transforming healthcare, finance, and education through ML-powered diagnosis, prediction, and personalization.'),
+  (1, 'summarize-eval', 1, '{"style":"bullet","text":"The Indian Space Research Organisation successfully launched its Mars Orbiter Mission in 2013, making India the first Asian nation to reach Mars orbit. The mission cost only $74 million."}', 'ISRO launched Mars Orbiter in 2013. India was first Asian nation to reach Mars orbit. Cost: $74M.'),
+  (1, 'summarize-eval', 2, '{"style":"concise","text":"PostgreSQL is an advanced open-source relational database management system that supports both SQL and JSON querying. It offers features like row-level security, full-text search, and extensibility through custom types and functions."}', 'PostgreSQL is an open-source RDBMS supporting SQL and JSON with RLS, FTS, and extensibility.');

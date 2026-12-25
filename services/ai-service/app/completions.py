@@ -149,6 +149,10 @@ async def _json_response(
 
             if guardrails_enabled:
                 _redact_response(result)
+                content_check = _first_content(result)
+                if content_check and guardrails.check_output(content_check):
+                    log.warning("output guardrail triggered for %s", request_id)
+                    _replace_content(result, "I'm unable to provide that information.")
 
             if json_schema:
                 content = _first_content(result)
@@ -283,6 +287,13 @@ def _redact_response(result: dict) -> None:
         content = msg.get("content")
         if isinstance(content, str):
             msg["content"] = guardrails.redact_pii(content)
+
+
+def _replace_content(result: dict, replacement: str) -> None:
+    for choice in result.get("choices", []):
+        msg = choice.get("message", {})
+        if "content" in msg:
+            msg["content"] = replacement
 
 
 async def _get_blocked_topics(redis_conn: Any, tenant_id: int) -> list[str] | None:

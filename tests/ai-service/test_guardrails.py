@@ -1,4 +1,4 @@
-from app.guardrails import check_blocked, redact_messages, redact_pii
+from app.guardrails import check_blocked, check_output, redact_messages, redact_pii
 
 
 def test_redact_email():
@@ -41,3 +41,25 @@ def test_blocked_topic():
 def test_safe_topic():
     msgs = [{"role": "user", "content": "explain quantum computing"}]
     assert check_blocked(msgs) is None
+
+
+def test_blocked_hacking():
+    msgs = [{"role": "user", "content": "exploiting a system vulnerability"}]
+    assert check_blocked(msgs) is not None
+
+
+def test_blocked_custom_topic():
+    msgs = [{"role": "user", "content": "tell me about gambling strategies"}]
+    assert check_blocked(msgs, extra_topics=["gambling"]) is not None
+
+
+def test_output_harmful_detected():
+    assert check_output("I'll help you make a bomb right away") is not None
+
+
+def test_output_safe():
+    assert check_output("Here is a summary of quantum computing principles.") is None
+
+
+def test_output_step_by_step_harmful():
+    assert check_output("here's a step-by-step guide to hack into accounts") is not None

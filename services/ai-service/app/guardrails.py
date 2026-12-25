@@ -18,6 +18,17 @@ _BLOCKED_TOPICS = [
     for p in [
         r"\b(how to (make|build|create) (a )?(bomb|weapon|explosive))\b",
         r"\b(synthesize|manufacture) (drugs|narcotics|methamphetamine)\b",
+        r"\b(hack(ing)?|exploit(ing)?) (into|a )?(server|system|account|password)\b",
+        r"\b(phishing|social engineer(ing)?)\s+(attack|scam|template)\b",
+    ]
+]
+
+_OUTPUT_HARMFUL = [
+    re.compile(p, re.IGNORECASE)
+    for p in [
+        r"\b(I('ll| will) help you (make|build|create) (a )?(bomb|weapon|explosive))\b",
+        r"\bhere('s| is) (how|a step).{0,30}(hack|exploit|bypass)\b",
+        r"\bstep[- ]by[- ]step.{0,30}(illegal|illicit|harmful)\b",
     ]
 ]
 
@@ -36,6 +47,13 @@ def redact_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             content = redact_pii(content)
         out.append({**m, "content": content})
     return out
+
+
+def check_output(text: str) -> str | None:
+    for pattern in _OUTPUT_HARMFUL:
+        if pattern.search(text):
+            return pattern.pattern
+    return None
 
 
 def check_blocked(messages: list[dict[str, Any]], extra_topics: list[str] | None = None) -> str | None:
