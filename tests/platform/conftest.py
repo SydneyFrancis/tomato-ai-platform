@@ -1,3 +1,8 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "services" / "platform"))
+
 import os
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -8,7 +13,6 @@ from fastapi.testclient import TestClient
 
 ORIGIN = "http://localhost:3000"
 
-# app.main reads its settings when it is imported.
 os.environ["TOMATO_JWT_SECRET"] = "unit-test-secret-that-is-long-enough"
 os.environ["TOMATO_PORTAL_ORIGIN"] = ORIGIN
 os.environ["TOMATO_COOKIE_SECURE"] = "false"
