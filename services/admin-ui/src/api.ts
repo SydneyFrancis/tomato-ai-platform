@@ -78,6 +78,7 @@ export interface Team {
   tok_limit: number;
   inr_limit_micro: number;
   routing_policy: string;
+  budget_policy: string;
   tok_used: number;
   inr_used_micro: number;
   created_at: number;

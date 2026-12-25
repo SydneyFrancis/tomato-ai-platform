@@ -11,6 +11,7 @@ from ..roles import ADMIN, DELETE, READ, WRITE, Session
 
 NAME_MAX_LENGTH = 64
 VALID_ROUTING_POLICIES = {"default", "cheapest", "fastest", "quality"}
+VALID_BUDGET_POLICIES = {"soft", "hard"}
 
 router = APIRouter(prefix="/api/teams", tags=["teams"])
 
@@ -20,6 +21,7 @@ class CreateTeam(BaseModel):
     tok_limit: int = Field(1_000_000, ge=0)
     inr_limit_micro: int = Field(500_000_000, ge=0)
     routing_policy: str = "default"
+    budget_policy: str = "soft"
 
 
 class UpdateTeam(BaseModel):
@@ -27,11 +29,17 @@ class UpdateTeam(BaseModel):
     tok_limit: int | None = Field(None, ge=0)
     inr_limit_micro: int | None = Field(None, ge=0)
     routing_policy: str | None = None
+    budget_policy: str | None = None
 
 
 def _check_policy(policy: str) -> None:
     if policy not in VALID_ROUTING_POLICIES:
         raise HTTPException(400, f"Invalid routing_policy, must be one of: {VALID_ROUTING_POLICIES}")
+
+
+def _check_budget_policy(policy: str) -> None:
+    if policy not in VALID_BUDGET_POLICIES:
+        raise HTTPException(400, f"Invalid budget_policy, must be one of: {VALID_BUDGET_POLICIES}")
 
 
 @router.post("")
@@ -42,7 +50,8 @@ async def create_team(
     users: UserStore = Depends(get_users),
 ):
     _check_policy(body.routing_policy)
-    team = await store.create_team(body.name, body.tok_limit, body.inr_limit_micro, body.routing_policy)
+    _check_budget_policy(body.budget_policy)
+    team = await store.create_team(body.name, body.tok_limit, body.inr_limit_micro, body.routing_policy, body.budget_policy)
     await users.audit(session.user_id, "team.create", team["tenant_id"])
     return team
 
@@ -73,6 +82,9 @@ async def update_team(
     if "routing_policy" in fields:
         check_team(session, WRITE, tenant_id)
         _check_policy(fields["routing_policy"])
+    if "budget_policy" in fields:
+        check_team(session, WRITE, tenant_id)
+        _check_budget_policy(fields["budget_policy"])
     if "status" in fields:
         check_team(session, DELETE, tenant_id)
     if "tok_limit" in fields or "inr_limit_micro" in fields:

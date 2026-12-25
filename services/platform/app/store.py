@@ -48,12 +48,13 @@ class Store:
 
     async def create_team(
         self, name: str = "", tok_limit: int = 0, inr_limit_micro: int = 0,
-        routing_policy: str = "default",
+        routing_policy: str = "default", budget_policy: str = "soft",
     ) -> dict:
         async with self.Session() as session:
             tenant = Tenant(
                 name=name, tok_limit=tok_limit,
                 inr_limit_micro=inr_limit_micro, routing_policy=routing_policy,
+                budget_policy=budget_policy,
             )
             session.add(tenant)
             await session.commit()
@@ -78,6 +79,7 @@ class Store:
             "tok_limit": tenant.tok_limit,
             "inr_limit_micro": tenant.inr_limit_micro,
             "routing_policy": tenant.routing_policy,
+            "budget_policy": tenant.budget_policy,
             "tok_used": int(budget.get("tok_used", 0)),
             "inr_used_micro": int(budget.get("inr_used_micro", 0)),
             "created_at": int(tenant.created_at.timestamp()),
@@ -92,7 +94,7 @@ class Store:
         return [t for tid in tids if (t := await self.get_team(tid))]
 
     async def update_team(self, tenant_id: int, **fields) -> dict | None:
-        allowed = {"status", "tok_limit", "inr_limit_micro", "routing_policy"}
+        allowed = {"status", "tok_limit", "inr_limit_micro", "routing_policy", "budget_policy"}
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
             return await self.get_team(tenant_id)
@@ -667,7 +669,8 @@ class Store:
         await self.r.hset(f"tenant:{tenant_id}", mapping={
             "tenant_id": str(tenant_id), "status": tenant.status,
             "tok_limit": str(tenant.tok_limit), "inr_limit_micro": str(tenant.inr_limit_micro),
-            "routing_policy": tenant.routing_policy, "blocked_topics": bt,
+            "routing_policy": tenant.routing_policy, "budget_policy": tenant.budget_policy,
+            "blocked_topics": bt,
         })
         await self.r.hset("tenants", str(tenant_id), tenant.name)
 

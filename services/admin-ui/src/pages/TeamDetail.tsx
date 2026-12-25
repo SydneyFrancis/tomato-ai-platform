@@ -42,6 +42,7 @@ export default function TeamDetail() {
   const toggleStatus = () =>
     change(() => api.updateTeam(tenantId, { status: team?.status === "active" ? "disabled" : "active" }));
   const updateRoutingPolicy = (policy: string) => change(() => api.updateTeam(tenantId, { routing_policy: policy }));
+  const updateBudgetPolicy = (policy: string) => change(() => api.updateTeam(tenantId, { budget_policy: policy }));
 
   if (!team || !budget) return err ? <p role="alert" className="text-red-700">{err}</p> : <p className="text-gray-400">Loading...</p>;
 
@@ -94,6 +95,26 @@ export default function TeamDetail() {
           {team.routing_policy === "fastest" && "Prefers lowest-latency providers (Gemini Flash first)"}
           {team.routing_policy === "quality" && "Prefers highest-quality providers (OpenAI first)"}
           {(team.routing_policy === "default" || !team.routing_policy) && "Routes based on model name (default)"}
+        </p>
+      </div>
+
+      <div className="bg-white rounded-lg shadow-sm border p-5 mb-6">
+        <h3 className="text-sm font-medium text-gray-700 mb-3">Budget policy</h3>
+        <div className="flex gap-2">
+          {["soft", "hard"].map((p) => (
+            <button key={p} disabled={!canWrite} onClick={() => updateBudgetPolicy(p)}
+              className={`px-4 py-2 rounded-lg text-sm font-medium border transition-colors disabled:cursor-not-allowed ${
+                team.budget_policy === p
+                  ? "bg-tomato-500 text-white border-tomato-500"
+                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+              }`}>
+              {p.charAt(0).toUpperCase() + p.slice(1)}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-gray-400 mt-2">
+          {team.budget_policy === "hard" && "Rejects requests when max_tokens exceeds remaining budget (prevents truncated answers)"}
+          {(team.budget_policy === "soft" || !team.budget_policy) && "Caps max_tokens to remaining budget (responses may be shorter near budget limit)"}
         </p>
       </div>
 

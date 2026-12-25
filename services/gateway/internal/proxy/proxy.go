@@ -49,6 +49,7 @@ const (
 	headerTenant          = "X-Tomato-Tenant"
 	headerKey             = "X-Tomato-Key"
 	headerBudgetRemaining = "X-Tomato-Budget-Remaining-Tokens"
+	headerBudgetPolicy    = "X-Tomato-Budget-Policy"
 	headerRoutingPolicy   = "X-Tomato-Routing-Policy"
 	headerCache           = "X-Tomato-Cache"
 	headerGatewayMs       = "X-Tomato-Gateway-Ms"
@@ -282,6 +283,9 @@ func (h *Handler) setUpstreamHeaders(upReq, r *http.Request, requestID string, d
 	upReq.Header.Set(headerRequestID, requestID)
 	if d.RemainingTokens > 0 {
 		upReq.Header.Set(headerBudgetRemaining, strconv.FormatInt(d.RemainingTokens, 10))
+	}
+	if d.BudgetPolicy != "" {
+		upReq.Header.Set(headerBudgetPolicy, d.BudgetPolicy)
 	}
 	if d.RoutingPolicy != "" {
 		upReq.Header.Set(headerRoutingPolicy, d.RoutingPolicy)

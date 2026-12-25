@@ -28,6 +28,7 @@ class Tenant(Base):
     name: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(Text, default="active")
     routing_policy: Mapped[str] = mapped_column(Text, default="default")
+    budget_policy: Mapped[str] = mapped_column(Text, default="soft")
     tok_limit: Mapped[int] = mapped_column(BigInteger, default=1_000_000)
     inr_limit_micro: Mapped[int] = mapped_column(BigInteger, default=500_000_000)
     blocked_topics = mapped_column(JSONB, default=list)

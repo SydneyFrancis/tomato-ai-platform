@@ -29,7 +29,7 @@ from .cache import SemanticCache
 from .config import PLATFORM_TENANT, RETRY_429_DEFAULT_WAIT, RETRY_429_MAX, RETRY_429_MAX_WAIT, TRACE_PREVIEW_CHARS
 from .json_validator import build_repair_messages, validate_json_output
 from .routing import Router
-from .schemas import build_provider_body, parse_chat_request
+from .schemas import BudgetExceeded, build_provider_body, parse_chat_request
 from .tokens import count_messages
 
 log = logging.getLogger(__name__)
@@ -91,6 +91,7 @@ async def handle_completions(
     routing_policy = request.headers.get("X-Tomato-Routing-Policy", "default")
     budget_str = request.headers.get("X-Tomato-Budget-Remaining-Tokens", "")
     budget_remaining = int(budget_str) if budget_str.isdigit() else None
+    budget_policy = request.headers.get("X-Tomato-Budget-Policy", "soft")
     chaos_fail = _parse_chaos(chaos)
 
     raw = await request.body()
@@ -117,7 +118,10 @@ async def handle_completions(
             log.info("cache hit for %s (stream=%s)", request_id, req["stream"])
             return JSONResponse(cached, headers={HEADER_CACHE: "hit", HEADER_PROVIDER: "cache"})
 
-    provider_body = build_provider_body(req, budget_remaining)
+    try:
+        provider_body = build_provider_body(req, budget_remaining, budget_policy)
+    except BudgetExceeded as exc:
+        return _error(429, "budget_tokens", str(exc))
     candidates = await router.ordered_providers(req["model"], chaos_fail, routing_policy)
     if not candidates:
         return _error(502, "all_providers_failed", "No available providers.")

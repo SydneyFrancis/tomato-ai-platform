@@ -5,22 +5,23 @@
 -- Keyspace: contracts/redis-keyspace.md
 -- KEYS[1] apikey:{sha256(api_key)}
 -- ARGV[1] current epoch minute
--- Returns {outcome, key_id, tenant_id, remaining_tokens, routing_policy}
+-- Returns {outcome, key_id, tenant_id, remaining_tokens, routing_policy, budget_policy}
 
 local key = redis.call('HMGET', KEYS[1], 'key_id', 'tenant_id', 'rpm', 'status')
 local key_id, tenant_id = key[1], key[2]
 if not key_id or not tenant_id or (key[4] and key[4] ~= 'active') then
-  return {'invalid_key', '', '0', '0', ''}
+  return {'invalid_key', '', '0', '0', '', ''}
 end
 
-local team = redis.call('HMGET', 'tenant:' .. tenant_id, 'status', 'tok_limit', 'inr_limit_micro', 'routing_policy')
+local team = redis.call('HMGET', 'tenant:' .. tenant_id, 'status', 'tok_limit', 'inr_limit_micro', 'routing_policy', 'budget_policy')
 if not team[1] then
-  return {'invalid_key', '', '0', '0', ''}
+  return {'invalid_key', '', '0', '0', '', ''}
 end
 if team[1] ~= 'active' then
-  return {'team_disabled', key_id, tenant_id, '0', ''}
+  return {'team_disabled', key_id, tenant_id, '0', '', ''}
 end
 local routing_policy = team[4] or 'default'
+local budget_policy = team[5] or 'soft'
 
 local rpm = tonumber(key[3]) or 0
 if rpm > 0 then
@@ -30,7 +31,7 @@ if rpm > 0 then
     redis.call('EXPIRE', rl_key, 120)
   end
   if count > rpm then
-    return {'rate_limit_rpm', key_id, tenant_id, '0', ''}
+    return {'rate_limit_rpm', key_id, tenant_id, '0', '', ''}
   end
 end
 
@@ -42,14 +43,14 @@ local tok_limit = tonumber(team[2]) or 0
 local inr_limit = tonumber(team[3]) or 0
 
 if tok_limit > 0 and tok_used >= tok_limit then
-  return {'budget_tokens', key_id, tenant_id, '0', ''}
+  return {'budget_tokens', key_id, tenant_id, '0', '', ''}
 end
 if inr_limit > 0 and inr_used >= inr_limit then
-  return {'budget_inr', key_id, tenant_id, '0', ''}
+  return {'budget_inr', key_id, tenant_id, '0', '', ''}
 end
 
 local remaining_tok = 0
 if tok_limit > 0 then
   remaining_tok = tok_limit - tok_used
 end
-return {'ok', key_id, tenant_id, tostring(remaining_tok), routing_policy}
+return {'ok', key_id, tenant_id, tostring(remaining_tok), routing_policy, budget_policy}

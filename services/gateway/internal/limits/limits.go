@@ -48,6 +48,7 @@ type Decision struct {
 	RetryAfter      int
 	RemainingTokens int64
 	RoutingPolicy   string
+	BudgetPolicy    string
 }
 
 // Limits talks to Redis.
@@ -75,7 +76,7 @@ func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time) (Decis
 	if err != nil {
 		return Decision{}, fmt.Errorf("admit: %w", err)
 	}
-	if len(reply) != 5 {
+	if len(reply) != 6 {
 		return Decision{}, fmt.Errorf("admit: unexpected reply %v", reply)
 	}
 	tenantID, err := strconv.ParseInt(reply[2], 10, 64)
@@ -83,12 +84,17 @@ func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time) (Decis
 		return Decision{}, fmt.Errorf("admit: tenant_id is not a number: %w", err)
 	}
 	remaining, _ := strconv.ParseInt(reply[3], 10, 64)
+	budgetPolicy := reply[5]
+	if budgetPolicy == "" {
+		budgetPolicy = "soft"
+	}
 	d := Decision{
 		Outcome:         reply[0],
 		KeyID:           reply[1],
 		TenantID:        tenantID,
 		RemainingTokens: remaining,
 		RoutingPolicy:   reply[4],
+		BudgetPolicy:    budgetPolicy,
 	}
 	if d.Outcome == OutcomeRateLimit {
 		d.RetryAfter = secondsPerSlot - int(now.Unix()%secondsPerSlot)

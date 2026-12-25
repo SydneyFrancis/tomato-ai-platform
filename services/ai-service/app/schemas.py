@@ -28,7 +28,13 @@ def parse_chat_request(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_provider_body(req: dict[str, Any], budget_remaining: int | None) -> dict[str, Any]:
+class BudgetExceeded(Exception):
+    pass
+
+
+def build_provider_body(
+    req: dict[str, Any], budget_remaining: int | None, budget_policy: str = "soft",
+) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": req["model"],
         "messages": req["messages"],
@@ -39,6 +45,12 @@ def build_provider_body(req: dict[str, Any], budget_remaining: int | None) -> di
 
     max_tokens = req.get("max_tokens")
     if budget_remaining is not None and budget_remaining > 0:
+        effective_max = max_tokens if max_tokens is not None else budget_remaining
+        if budget_policy == "hard" and effective_max > budget_remaining:
+            raise BudgetExceeded(
+                f"Requested max_tokens ({effective_max}) exceeds remaining budget ({budget_remaining}). "
+                "Set budget_policy to 'soft' for automatic capping."
+            )
         cap = budget_remaining
         if max_tokens is not None:
             cap = min(max_tokens, budget_remaining)

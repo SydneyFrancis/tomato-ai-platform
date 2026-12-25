@@ -21,6 +21,7 @@ CREATE TABLE tenants (
   name            text        NOT NULL DEFAULT '',  -- optional label, never used to find anything
   status          text        NOT NULL DEFAULT 'active'  CHECK (status IN ('active', 'disabled')),
   routing_policy  text        NOT NULL DEFAULT 'default' CHECK (routing_policy IN ('default', 'cheapest', 'fastest', 'quality')),
+  budget_policy   text        NOT NULL DEFAULT 'soft'    CHECK (budget_policy IN ('soft', 'hard')),
   tok_limit       bigint      NOT NULL DEFAULT 1000000   CHECK (tok_limit >= 0),        -- 0 = unlimited
   inr_limit_micro bigint      NOT NULL DEFAULT 500000000 CHECK (inr_limit_micro >= 0),  -- 0 = unlimited
   created_at      timestamptz NOT NULL DEFAULT now()
