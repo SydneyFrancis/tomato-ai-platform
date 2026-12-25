@@ -104,10 +104,10 @@ async def handle_completions(
             return _error(400, "blocked_topic", "Request blocked by content policy.")
         req["messages"] = guardrails.redact_messages(req["messages"])
 
-    if cache and not req["stream"]:
+    if cache:
         cached = await cache.get(req["model"], req["messages"], tenant_id)
         if cached:
-            log.info("cache hit for %s", request_id)
+            log.info("cache hit for %s (stream=%s)", request_id, req["stream"])
             return JSONResponse(cached, headers={HEADER_CACHE: "hit", HEADER_PROVIDER: "cache"})
 
     provider_body = build_provider_body(req, budget_remaining)
@@ -117,7 +117,7 @@ async def handle_completions(
 
     if req["stream"]:
         return await _stream_response(
-            candidates, provider_body, router, req, request_id, trace_id,
+            candidates, provider_body, router, cache, req, request_id, trace_id,
             tenant_id, redis_conn, db_sf,
         )
     return await _json_response(
@@ -210,6 +210,7 @@ async def _stream_response(
     candidates: list,
     provider_body: dict,
     router: Router,
+    cache: SemanticCache | None,
     req: dict,
     request_id: str,
     trace_id: str,
@@ -238,6 +239,9 @@ async def _stream_response(
                 finally:
                     elapsed = (time.monotonic() - t0) * 1000
                     resp_text = _extract_stream_content(collected)
+                    if cache and resp_text and stream_status == 200:
+                        agg = {"choices": [{"message": {"role": "assistant", "content": resp_text}, "index": 0, "finish_reason": "stop"}], "model": req["model"]}
+                        asyncio.ensure_future(cache.put(req["model"], req["messages"], agg, tenant_id))
                     trace_event = {
                         "request_id": request_id, "trace_id": trace_id,
                         "tenant_id": tenant_id,

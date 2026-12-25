@@ -204,6 +204,17 @@ services:
       - platform
     restart: unless-stopped
 
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "0.0.0.0:80:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - gateway
+      - admin-ui
+    restart: unless-stopped
+
 volumes:
   redis-data:
   postgres-data:

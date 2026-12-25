@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
+import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend } from "chart.js";
+import { Bar, Doughnut } from "react-chartjs-2";
 import { api, DashboardStats, DashboardAnalytics, formatINR, PLATFORM, teamLabel, TraceEvent } from "../api";
 import StatCard from "../components/StatCard";
 import { useSession } from "../session";
+
+ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend);
 
 function relativeTime(ts: number): string {
   const diff = Date.now() / 1000 - ts;
@@ -11,49 +15,60 @@ function relativeTime(ts: number): string {
   return `${Math.round(diff / 86400)}d ago`;
 }
 
-function BarChart({ data, maxVal, label }: { data: { name: string; value: number; color?: string }[]; maxVal: number; label: string }) {
-  if (!data.length) return <p className="text-gray-400 text-sm">No data</p>;
+
+function LatencyChart({ timeline }: { timeline: DashboardAnalytics["timeline"] }) {
+  if (!timeline.length) return <p className="text-gray-400 text-sm">No data in this window</p>;
+  const labels = timeline.map((b) => {
+    const t = new Date(b.ts * 1000);
+    return `${t.getHours().toString().padStart(2, "0")}:${t.getMinutes().toString().padStart(2, "0")}`;
+  });
+  const data = {
+    labels,
+    datasets: [
+      {
+        label: "p50 (ms)",
+        data: timeline.map((b) => b.p50),
+        backgroundColor: "rgba(239, 68, 68, 0.8)",
+        borderRadius: 2,
+      },
+      {
+        label: "p95 (ms)",
+        data: timeline.map((b) => b.p95),
+        backgroundColor: "rgba(251, 191, 36, 0.5)",
+        borderRadius: 2,
+      },
+    ],
+  };
   return (
-    <div>
-      <p className="text-xs text-gray-500 uppercase mb-2">{label}</p>
-      <div className="space-y-2">
-        {data.map((d) => (
-          <div key={d.name} className="flex items-center gap-2">
-            <span className="text-xs text-gray-600 w-24 truncate" title={d.name}>{d.name}</span>
-            <div className="flex-1 bg-gray-100 rounded-full h-4 overflow-hidden">
-              <div
-                className={`h-4 rounded-full ${d.color || "bg-tomato-500"}`}
-                style={{ width: `${maxVal ? Math.max(2, (d.value / maxVal) * 100) : 0}%` }}
-              />
-            </div>
-            <span className="text-xs text-gray-500 w-16 text-right">{d.value.toLocaleString()}</span>
-          </div>
-        ))}
-      </div>
+    <div style={{ height: 200 }}>
+      <Bar data={data} options={{
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { position: "top" as const, labels: { boxWidth: 12, font: { size: 11 } } } },
+        scales: { x: { grid: { display: false } }, y: { beginAtZero: true, title: { display: true, text: "ms" } } },
+      }} />
     </div>
   );
 }
 
-function LatencyBars({ timeline }: { timeline: DashboardAnalytics["timeline"] }) {
-  if (!timeline.length) return <p className="text-gray-400 text-sm">No data in this window</p>;
-  const maxP95 = Math.max(...timeline.map((t) => t.p95), 1);
+function ModelDoughnut({ data }: { data: { name: string; value: number }[] }) {
+  if (!data.length) return <p className="text-gray-400 text-sm">No data</p>;
+  const colors = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899", "#6366f1", "#14b8a6"];
+  const chartData = {
+    labels: data.map((d) => d.name),
+    datasets: [{
+      data: data.map((d) => d.value),
+      backgroundColor: data.map((_, i) => colors[i % colors.length]),
+      borderWidth: 0,
+    }],
+  };
   return (
-    <div className="flex items-end gap-px h-32">
-      {timeline.map((b) => {
-        const h50 = (b.p50 / maxP95) * 100;
-        const h95 = (b.p95 / maxP95) * 100;
-        const time = new Date(b.ts * 1000);
-        const label = `${time.getHours().toString().padStart(2, "0")}:${time.getMinutes().toString().padStart(2, "0")}`;
-        return (
-          <div key={b.ts} className="flex-1 flex flex-col items-center justify-end group relative" title={`${label} — p50: ${b.p50}ms, p95: ${b.p95}ms, ${b.requests} reqs`}>
-            <div className="w-full relative">
-              <div className="bg-orange-200 rounded-t" style={{ height: `${h95}%`, minHeight: h95 > 0 ? 2 : 0 }} />
-              <div className="bg-tomato-500 rounded-t absolute bottom-0 w-full" style={{ height: `${h50}%`, minHeight: h50 > 0 ? 2 : 0 }} />
-            </div>
-            {b.errors > 0 && <div className="w-1.5 h-1.5 rounded-full bg-red-500 mt-0.5" />}
-          </div>
-        );
-      })}
+    <div style={{ height: 200 }}>
+      <Doughnut data={chartData} options={{
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { position: "right" as const, labels: { boxWidth: 10, font: { size: 11 } } } },
+      }} />
     </div>
   );
 }
@@ -67,6 +82,7 @@ export default function Dashboard() {
   const [analytics, setAnalytics] = useState<DashboardAnalytics | null>(null);
   const [traces, setTraces] = useState<TraceEvent[]>([]);
   const [window, setWindow] = useState<WindowKey>("1h");
+  const [expandedTrace, setExpandedTrace] = useState<string | null>(null);
   const [err, setErr] = useState("");
 
   const load = async () => {
@@ -139,7 +155,7 @@ export default function Dashboard() {
             <span className="flex items-center gap-1"><span className="w-2 h-2 bg-red-500 rounded-full" /> errors</span>
           </div>
         </div>
-        <LatencyBars timeline={analytics.timeline} />
+        <LatencyChart timeline={analytics.timeline} />
       </div>
 
       {/* Provider + model breakdown */}
@@ -178,7 +194,7 @@ export default function Dashboard() {
 
         <div className="bg-white rounded-lg shadow-sm border p-5">
           <h3 className="text-sm font-medium text-gray-700 mb-3">By model</h3>
-          <BarChart data={modelData} maxVal={Math.max(...modelData.map((d) => d.value), 1)} label="requests" />
+          <ModelDoughnut data={modelData} />
         </div>
       </div>
 
@@ -235,9 +251,12 @@ export default function Dashboard() {
             </tr>
           </thead>
           <tbody className="divide-y">
-            {traces.map((t) => (
-              <tr key={t._id} className="hover:bg-gray-50">
-                <td className="px-4 py-2 text-gray-500 whitespace-nowrap">{relativeTime(t.ts)}</td>
+            {traces.map((t) => (<>
+              <tr key={t._id} className="hover:bg-gray-50 cursor-pointer" onClick={() => setExpandedTrace(expandedTrace === t._id ? null : t._id)}>
+                <td className="px-4 py-2 text-gray-500 whitespace-nowrap">
+                  <span className="mr-1 text-xs">{expandedTrace === t._id ? "▼" : "▶"}</span>
+                  {relativeTime(t.ts)}
+                </td>
                 <td className="px-4 py-2 font-mono text-xs">{label(t.tenant_id)}</td>
                 <td className="px-4 py-2">{t.model}</td>
                 <td className="px-4 py-2">{t.provider}</td>
@@ -249,6 +268,34 @@ export default function Dashboard() {
                 <td className="px-4 py-2 text-right text-gray-500">{t.latency_ms.toFixed(0)}ms</td>
                 <td className="px-4 py-2 text-right">{t.prompt_tokens + t.completion_tokens}</td>
               </tr>
+              {expandedTrace === t._id && (
+                <tr key={`${t._id}-detail`} className="bg-gray-50">
+                  <td colSpan={7} className="px-6 py-3">
+                    <div className="grid grid-cols-2 gap-4 text-xs">
+                      <div>
+                        <p className="text-gray-500 uppercase font-medium mb-1">Request ID</p>
+                        <p className="font-mono">{t.request_id}</p>
+                        {t.trace_id && <>
+                          <p className="text-gray-500 uppercase font-medium mt-2 mb-1">Trace ID</p>
+                          <p className="font-mono">{t.trace_id}</p>
+                        </>}
+                      </div>
+                      <div>
+                        <p className="text-gray-500 uppercase font-medium mb-1">Tokens</p>
+                        <p>Prompt: {t.prompt_tokens} | Completion: {t.completion_tokens} | Total: {t.prompt_tokens + t.completion_tokens}</p>
+                      </div>
+                      {t.prompt_preview && <div>
+                        <p className="text-gray-500 uppercase font-medium mb-1">Prompt preview</p>
+                        <p className="bg-white rounded p-2 border text-gray-700 whitespace-pre-wrap">{t.prompt_preview}</p>
+                      </div>}
+                      {t.response_preview && <div>
+                        <p className="text-gray-500 uppercase font-medium mb-1">Response preview</p>
+                        <p className="bg-white rounded p-2 border text-gray-700 whitespace-pre-wrap">{t.response_preview}</p>
+                      </div>}
+                    </div>
+                  </td>
+                </tr>
+              )}</>
             ))}
           </tbody>
         </table>

@@ -1,0 +1,14 @@
+:80 {
+	handle /v1/* {
+		reverse_proxy gateway:8080
+	}
+	handle /healthz {
+		reverse_proxy gateway:8080
+	}
+	handle /api/* {
+		reverse_proxy platform:8001
+	}
+	handle {
+		reverse_proxy admin-ui:3000
+	}
+}

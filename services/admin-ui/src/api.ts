@@ -217,6 +217,7 @@ export interface DashboardAnalytics {
 export interface TraceEvent {
   _id: string;
   request_id: string;
+  trace_id?: string;
   tenant_id: number;
   provider: string;
   model: string;
@@ -224,6 +225,8 @@ export interface TraceEvent {
   latency_ms: number;
   prompt_tokens: number;
   completion_tokens: number;
+  prompt_preview?: string;
+  response_preview?: string;
   ts: number;
 }
 
