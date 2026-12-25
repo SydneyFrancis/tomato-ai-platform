@@ -30,6 +30,7 @@ from .config import PLATFORM_TENANT, RETRY_429_DEFAULT_WAIT, RETRY_429_MAX, RETR
 from .json_validator import build_repair_messages, validate_json_output
 from .routing import Router
 from .schemas import build_provider_body, parse_chat_request
+from .tokens import count_messages
 
 log = logging.getLogger(__name__)
 
@@ -103,6 +104,12 @@ async def handle_completions(
         if blocked:
             return _error(400, "blocked_topic", "Request blocked by content policy.")
         req["messages"] = guardrails.redact_messages(req["messages"])
+
+    input_tokens = count_messages(req["messages"], req["model"])
+    if budget_remaining is not None and input_tokens >= budget_remaining:
+        return _error(429, "budget_tokens", "Input tokens exceed remaining team budget.")
+    if budget_remaining is not None:
+        budget_remaining = budget_remaining - input_tokens
 
     if cache:
         cached = await cache.get(req["model"], req["messages"], tenant_id)

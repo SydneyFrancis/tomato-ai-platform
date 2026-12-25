@@ -1,17 +1,12 @@
-// Package request validates a chat completion body, estimates its token cost
-// and prepares the body forwarded to ai-service.
+// Package request validates a chat completion body and prepares it for
+// forwarding to ai-service. Token counting is handled by ai-service using
+// a model-specific tokenizer after provider resolution.
 package request
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"unicode/utf8"
-)
-
-const (
-	charsPerToken    = 4
-	perMessageTokens = 4
 )
 
 // ErrInvalid marks a body the gateway rejects with 400.
@@ -24,12 +19,9 @@ type ChatRequest struct {
 	Model            string
 	Stream           bool
 	ClientWantsUsage bool
-	EstimatedTokens  int64
 }
 
-// Parse validates the body and estimates input tokens as prompt characters / 4
-// plus a per-message overhead. Output tokens are not estimated here: ai-service
-// caps them from the remaining budget the gateway passes.
+// Parse validates the body structure: model and messages are required.
 func Parse(body []byte) (*ChatRequest, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
@@ -57,15 +49,6 @@ func Parse(body []byte) (*ChatRequest, error) {
 		}
 		req.ClientWantsUsage = opts.IncludeUsage
 	}
-	chars := countChars(messages)
-	if t, ok := raw["tools"]; ok {
-		var tools any
-		if err := json.Unmarshal(t, &tools); err == nil {
-			chars += countChars(tools)
-		}
-	}
-	req.EstimatedTokens = int64((chars+charsPerToken-1)/charsPerToken) +
-		int64(len(messages))*perMessageTokens
 	return req, nil
 }
 
@@ -90,23 +73,3 @@ func (r *ChatRequest) ForwardBody() ([]byte, error) {
 	return json.Marshal(r.raw)
 }
 
-func countChars(v any) int {
-	switch t := v.(type) {
-	case string:
-		return utf8.RuneCountInString(t)
-	case []any:
-		total := 0
-		for _, item := range t {
-			total += countChars(item)
-		}
-		return total
-	case map[string]any:
-		total := 0
-		for _, item := range t {
-			total += countChars(item)
-		}
-		return total
-	default:
-		return 0
-	}
-}

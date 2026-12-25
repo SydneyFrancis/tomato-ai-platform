@@ -66,12 +66,12 @@ func HashKey(apiKey string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Admit checks the key, the rpm limit and the team budget.
-// Returns the remaining token budget so the gateway can forward it to
-// ai-service, which caps output at that limit.
-func (l *Limits) Admit(ctx context.Context, apiKey string, estInputTokens int64, now time.Time) (Decision, error) {
+// Admit checks the key, the rpm limit and the team budget gate.
+// Returns the remaining token budget so ai-service can do exact token
+// counting and cap output tokens.
+func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time) (Decision, error) {
 	reply, err := admitScript.Run(ctx, l.rdb, []string{apiKeyPrefix + HashKey(apiKey)},
-		estInputTokens, now.Unix()/secondsPerSlot).StringSlice()
+		now.Unix()/secondsPerSlot).StringSlice()
 	if err != nil {
 		return Decision{}, fmt.Errorf("admit: %w", err)
 	}

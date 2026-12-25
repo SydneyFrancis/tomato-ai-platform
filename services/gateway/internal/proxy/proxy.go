@@ -71,7 +71,7 @@ var rejections = map[string]struct {
 
 // Limiter is what the handler needs from the budget store.
 type Limiter interface {
-	Admit(ctx context.Context, apiKey string, estInputTokens int64, now time.Time) (limits.Decision, error)
+	Admit(ctx context.Context, apiKey string, now time.Time) (limits.Decision, error)
 	Settle(ctx context.Context, tenantID int64, model string, promptTokens, completionTokens int64) (int64, error)
 }
 
@@ -159,7 +159,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Stream = req.Stream
 
-	decision, err := h.limiter.Admit(r.Context(), apiKey, req.EstimatedTokens, start)
+	decision, err := h.limiter.Admit(r.Context(), apiKey, start)
 	if err != nil {
 		h.log.Error("admission failed, failing closed", "request_id", requestID, "error", err)
 		h.reject(w, ev, start, http.StatusServiceUnavailable, "limits_unavailable", "Limits service unavailable, please retry.")

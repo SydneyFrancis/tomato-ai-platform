@@ -21,21 +21,17 @@ func TestParseRejectsInvalidBodies(t *testing.T) {
 	}
 }
 
-func TestEstimateIsInputOnly(t *testing.T) {
-	// "user" (4 chars) + "abcdefgh" (8 chars) = 12 chars -> 3 tokens, 1 message -> 4 overhead.
-	body := `{"model":"auto","messages":[{"role":"user","content":"abcdefgh"}]}`
+func TestParseExtractsModelAndStream(t *testing.T) {
+	body := `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true}`
 	req, err := Parse([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int64(3 + 4); req.EstimatedTokens != want {
-		t.Fatalf("estimate = %d, want %d", req.EstimatedTokens, want)
+	if req.Model != "gpt-4o" {
+		t.Fatalf("model = %q, want gpt-4o", req.Model)
 	}
-	// max_tokens in body does NOT affect the input estimate.
-	body = `{"model":"auto","max_tokens":10,"messages":[{"role":"user","content":"abcdefgh"}]}`
-	req, _ = Parse([]byte(body))
-	if want := int64(3 + 4); req.EstimatedTokens != want {
-		t.Fatalf("estimate with max_tokens = %d, want %d", req.EstimatedTokens, want)
+	if !req.Stream {
+		t.Fatal("stream should be true")
 	}
 }
 

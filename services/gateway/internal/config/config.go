@@ -13,7 +13,7 @@ const (
 	defaultRedisURL              = "redis://redis:6379/0"
 	defaultAIServiceURL          = "http://ai-service:8081"
 	defaultPlatformServiceURL    = "http://platform:8001"
-	defaultMaxBodyBytes          = 4 << 20
+	defaultMaxBodyBytes          = 32 << 20
 	defaultUpstreamHeaderTimeout = 120 * time.Second
 	defaultRedisPoolSize         = 256
 	defaultTraceMaxLen           = 10_000 // per tenant

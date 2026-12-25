@@ -41,7 +41,7 @@ type fakeLimiter struct {
 	settled  []settleCall
 }
 
-func (f *fakeLimiter) Admit(_ context.Context, _ string, _ int64, _ time.Time) (limits.Decision, error) {
+func (f *fakeLimiter) Admit(_ context.Context, _ string, _ time.Time) (limits.Decision, error) {
 	return f.decision, f.err
 }
 

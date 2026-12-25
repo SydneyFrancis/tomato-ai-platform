@@ -6,6 +6,7 @@ pydantic-settings==2.7.1
 orjson==3.10.14
 uvloop==0.21.0
 numpy==2.2.1
+tiktoken==0.8.0
 sqlalchemy[asyncio]==2.0.36
 asyncpg==0.30.0
 opentelemetry-api==1.29.0
