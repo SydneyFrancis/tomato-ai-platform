@@ -83,11 +83,6 @@ app.include_router(refunds_router)
 app.include_router(datasets_router)
 app.include_router(eval_runs_router)
 
-if settings.test_hooks:
-    from .routes.eval_hooks import router as eval_hooks_router
-
-    app.include_router(eval_hooks_router)
-
 
 @app.get("/health")
 async def health():

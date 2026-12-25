@@ -22,7 +22,6 @@ from .store import Store
 
 log = logging.getLogger(__name__)
 
-ACCURACY_THRESHOLD = 0.8
 CLIP = 500
 JUDGE_CLIP = 300
 

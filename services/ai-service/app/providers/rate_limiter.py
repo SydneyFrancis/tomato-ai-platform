@@ -47,10 +47,3 @@ class ProviderRateLimiter:
             return False
         return True
 
-    async def current_usage(self, provider: str) -> dict:
-        limit = self._limits.get(provider, 0)
-        key = KEY_PREFIX + provider
-        now = time.time()
-        await self._rdb.zremrangebyscore(key, 0, now - PROVIDER_RPM_WINDOW)
-        count = await self._rdb.zcard(key)
-        return {"provider": provider, "rpm_used": count, "rpm_limit": limit}

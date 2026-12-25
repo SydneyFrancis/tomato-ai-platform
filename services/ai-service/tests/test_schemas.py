@@ -1,4 +1,4 @@
-from app.schemas import build_provider_body, cache_key, parse_chat_request
+from app.schemas import build_provider_body, parse_chat_request
 
 
 def test_parse_basic():
@@ -7,21 +7,6 @@ def test_parse_basic():
     assert req["model"] == "gpt-4o"
     assert req["stream"] is False
     assert len(req["messages"]) == 1
-
-
-def test_cache_key_normalized():
-    msgs = [{"role": "user", "content": "Hello World"}]
-    k1 = cache_key("gpt-4o", msgs)
-    msgs2 = [{"role": "user", "content": "  hello   world  "}]
-    k2 = cache_key("gpt-4o", msgs2)
-    assert k1 == k2
-
-
-def test_cache_key_different_model():
-    msgs = [{"role": "user", "content": "hi"}]
-    k1 = cache_key("gpt-4o", msgs)
-    k2 = cache_key("gemini-pro", msgs)
-    assert k1 != k2
 
 
 def test_build_provider_body_caps_tokens():

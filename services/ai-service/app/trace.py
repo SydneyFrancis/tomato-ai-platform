@@ -39,7 +39,3 @@ def emit_bg(r: aioredis.Redis, event: dict[str, Any]) -> None:
     asyncio.get_event_loop().create_task(_do_emit(r, event))
 
 
-async def emit(r: aioredis.Redis, event: dict[str, Any]) -> None:
-    """Awaited trace emit — use only where you need confirmation."""
-    event.setdefault("ts", time.time())
-    await _do_emit(r, event)

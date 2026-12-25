@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import hashlib
 import json
-import re
 from typing import Any
 
 
@@ -28,21 +26,6 @@ def parse_chat_request(body: dict[str, Any]) -> dict[str, Any]:
         "response_format": response_format,
         "json_schema": json_schema,
     }
-
-
-_WHITESPACE = re.compile(r"\s+")
-
-
-def cache_key(model: str, messages: list[dict]) -> str:
-    normalized = []
-    for m in messages:
-        role = m.get("role", "")
-        content = m.get("content", "")
-        if isinstance(content, str):
-            content = _WHITESPACE.sub(" ", content.lower().strip())
-        normalized.append({"role": role, "content": content})
-    blob = json.dumps({"model": model, "messages": normalized}, sort_keys=True)
-    return "cache:" + hashlib.sha256(blob.encode()).hexdigest()[:32]
 
 
 def build_provider_body(req: dict[str, Any], budget_remaining: int | None) -> dict[str, Any]:

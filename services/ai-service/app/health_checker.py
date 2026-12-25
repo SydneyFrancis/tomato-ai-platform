@@ -84,9 +84,6 @@ class HealthChecker:
                 pass
         log.info("health checker stopped")
 
-    def get_health(self, name: str) -> ProviderHealth | None:
-        return self._health.get(name)
-
     def all_health(self) -> list[dict[str, Any]]:
         return [h.to_dict() for h in self._health.values()]
 
