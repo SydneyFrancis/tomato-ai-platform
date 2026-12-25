@@ -34,9 +34,10 @@ Response headers added by the gateway: `X-Request-Id`, `X-Tomato-Gateway-Ms`
 The gateway always generates its own `X-Request-Id` (`req_` + 32 hex chars);
 client-supplied ids are not forwarded.
 
-Client headers passed through: `X-Tomato-Chaos`. When `TOMATO_TEST_HOOKS=1`,
-`X-Mock-Script` (JSON) is also forwarded to the upstream (see below). All other inbound
-`X-Tomato-*` headers and `Authorization` are removed before forwarding.
+Client headers passed through: `X-Tomato-Chaos`, `X-Tomato-Trace-Id` (for
+agentic loop correlation). When `TOMATO_TEST_HOOKS=1`, `X-Mock-Script` (JSON)
+is also forwarded to the upstream (see below). All other inbound `X-Tomato-*`
+headers and `Authorization` are removed before forwarding.
 
 ## Internal: gateway to ai-service
 
@@ -53,6 +54,7 @@ for streams the gateway forces `stream_options.include_usage = true`.
 | `X-Tomato-Routing-Policy` | Team policy: `default`, `cheapest`, `fastest` or `quality` |
 | `X-Request-Id` | Request id |
 | `X-Tomato-Chaos` | Passed through from the client |
+| `X-Tomato-Trace-Id` | Passed through from the client (agentic loop correlation) |
 
 ai-service must:
 

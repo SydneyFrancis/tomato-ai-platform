@@ -38,6 +38,8 @@ to find anything.
 | `eval_run:{tenant_id}:{id}:results` | LIST | one JSON result per item | platform | platform |
 | `refund.processed:{tenant_id}` | SET | trace entry ids already checked | platform | platform |
 | `refund.log:{tenant_id}` | LIST | JSON refund records, newest first | platform | platform |
+| `budget.alerts` | STREAM | `tenant_id`, `threshold` (80 or 100), `used_micro`, `limit_micro`. Emitted by settle.lua when INR usage crosses 80% or 100% | gateway (settle) | platform (alerts consumer) |
+| `alerted:{tenant_id}:{pct}` | STRING | `1`, expires after 86400 s. Dedup key so each threshold fires once per day | gateway (settle) | gateway (settle) |
 
 
 **Note:** Semantic cache entries are stored in Postgres (`cache_entries` table with pgvector), not Redis.
@@ -64,9 +66,10 @@ does not estimate input tokens or reserve output tokens. Instead it passes the
 remaining budget (`tok_limit - tok_used`) to ai-service via the
 `X-Tomato-Budget-Remaining-Tokens` header, along with the team's `budget_policy`
 (`soft` or `hard`) via `X-Tomato-Budget-Policy`. ai-service does exact token
-counting with tiktoken and enforces the policy: in soft mode it caps
-`max_tokens` silently, in hard mode it rejects with 429 when `max_tokens`
-exceeds remaining budget.
+counting with tiktoken and first rejects (429) if the input tokens alone
+exceed the remaining budget (regardless of policy). Otherwise, in soft mode
+it caps `max_tokens` silently at the remaining budget, in hard mode it
+rejects with 429 when `max_tokens` exceeds remaining budget.
 
 After the response, the gateway settles exact usage (`prompt + completion`
 tokens, INR from `price:{model}`) by incrementing `tok_used` and

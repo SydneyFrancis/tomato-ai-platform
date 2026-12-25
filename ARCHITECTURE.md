@@ -35,8 +35,10 @@
 └─────────────────────┬───────────────────────────────────┘
                       │
          X-Tomato-Tenant: <number>
-         X-Tomato-Request-Id: <uuid>
+         X-Request-Id: <uuid>
          X-Tomato-Budget-Remaining-Tokens: <n>
+         X-Tomato-Budget-Policy: soft|hard
+         X-Tomato-Routing-Policy: default|cheapest|...
                       │
                       ▼
 ┌─────────────────────────────────────────────────────────┐
@@ -77,13 +79,13 @@
 │  PostgreSQL 17 (pgvector)                                │
 │  Source of truth for all relational data                  │
 │                                                          │
-│  14 tables: tenants, users, user_links, tenant_members,  │
+│  18 tables: tenants, users, user_links, tenant_members,  │
 │  api_keys, model_prices, budgets, usage_events, prompts, │
 │  prompt_versions, datasets, dataset_cases, eval_runs,    │
 │  eval_results, request_traces, audit_events,             │
-│  cache_entries (vector(256))                             │
+│  cache_entries (vector(256)), server_meta                │
 │                                                          │
-│  Row-Level Security on 13 tenant-scoped tables           │
+│  Row-Level Security on 14 tenant-scoped tables           │
 │  Least-privilege grants (tomato_platform, tomato_ai)     │
 └──────────────────────────────────────────────────────────┘
 
@@ -178,7 +180,7 @@ Regex-based detection, runs before cache lookup:
 
 ```
 Input: model + messages array
-  -> context_hash: SHA-256 of model + all messages except last (must match exactly)
+  -> context_hash: SHA-256 of model + all messages except last + last message role (must match exactly)
   -> text_hash: SHA-256 of last message (for upsert dedup)
   -> Trigram hash last message to 256-dimension vector
   -> Cosine similarity search in Postgres (per-tenant, RLS enforced)
@@ -336,7 +338,7 @@ Routing:
 |------|---------|--------|
 | 1 | Gateway | Authenticate key (SHA-256 lookup in Redis) |
 | 2 | Gateway | Check RPM rate limit (atomic Redis counter) |
-| 3 | Gateway | Check budget (atomic Lua: tok_used + estimate < limit) |
+| 3 | Gateway | Check budget (atomic Lua: tok_used >= tok_limit) |
 | 4 | AI Service | Redact PII, check blocked topics |
 | 5 | AI Service | Cache lookup (hit -> return cached, skip 6-8) |
 | 6 | AI Service | Route to provider (policy + circuit breaker + fallback) |

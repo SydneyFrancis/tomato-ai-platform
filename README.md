@@ -432,7 +432,7 @@ tomato-ai-platform/
 │   │       ├── proxy/            #   proxy.go: hot-path handler, upstream forwarding
 │   │       ├── sse/              #   sse.go: SSE event relay with usage extraction
 │   │       ├── trace/            #   trace.go: buffered async trace emission
-│   │       ├── request/          #   request.go: body parsing, token estimation
+│   │       ├── request/          #   request.go: body parsing, model/messages validation
 │   │       ├── apierr/           #   apierr.go: structured error responses
 │   │       └── metrics/          #   metrics.go: Prometheus counters
 │   │
@@ -481,7 +481,7 @@ tomato-ai-platform/
 │
 ├── db/
 │   ├── migrations/
-│   │   └── 0001_schema.sql       # Full schema: 14 tables, RLS, triggers, grants
+│   │   └── 0001_schema.sql       # Full schema: 17 tables, RLS, triggers, grants
 │   ├── migrate.sh                # Idempotent migration runner
 │   └── init-replication.sh       # Postgres initdb script: adds replication pg_hba entry
 │
@@ -534,7 +534,7 @@ The gateway is the hot path: every API call passes through it. Go's `net/http` w
 
 The gateway admits if `tok_used < tok_limit` (a simple gate). Exact token counting happens in ai-service after model resolution, using tiktoken. Settlement adds real usage after the response completes. A team can slightly overshoot on concurrent requests, but this is acceptable for an internal platform where the alternative (blocking until output length is known) would add significant latency.
 
-### Four-store architecture
+### Three-store architecture
 
 - **PostgreSQL primary**: Source of truth for all relational data. Row-Level Security (RLS) enforces tenant isolation at the database level as a safety net. The `tomato_platform` role has least-privilege grants (no TRUNCATE, limited DELETE). The `tomato_ai` role has read/write/delete access for trace persistence.
 - **PostgreSQL read replica**: Streaming replication from primary via `pg_basebackup`. Used exclusively by the MCP service for read-only SQL queries with guardrails (keyword blocklist, LIMIT enforcement, connection-level read-only).
@@ -568,7 +568,7 @@ One deployment serves all teams. The tenant is the team, identified by a numeric
 
 ### Data isolation
 
-- PostgreSQL RLS on all tenant-scoped tables (13 tables + cache_entries).
+- PostgreSQL RLS on 14 tenant-scoped tables (13 general tables + cache_entries).
 - Application-level `tenant_id` filtering on every query (RLS is the safety net, not the primary mechanism, for performance reasons documented in the schema).
 - Semantic cache entries are strictly per-tenant via RLS on `cache_entries` table.
 - Login throttling: per-email and per-IP counters in Redis with sliding window.
