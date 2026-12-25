@@ -98,11 +98,11 @@ class SemanticCache:
             )
             row = await session.execute(
                 sa_text(
-                    "SELECT response, 1 - (embedding <=> :vec::vector) AS score "
+                    "SELECT response, 1 - (embedding <=> CAST(:vec AS vector)) AS score "
                     "FROM cache_entries "
                     "WHERE tenant_id = :tid AND context_hash = :ctx "
                     "AND expires_at > now() "
-                    "ORDER BY embedding <=> :vec::vector LIMIT 1"
+                    "ORDER BY embedding <=> CAST(:vec AS vector) LIMIT 1"
                 ),
                 {"tid": tenant_id, "ctx": ctx, "vec": vec_lit},
             )
@@ -136,7 +136,7 @@ class SemanticCache:
                 sa_text(
                     "INSERT INTO cache_entries "
                     "(tenant_id, context_hash, text_hash, embedding, response, expires_at) "
-                    "VALUES (:tid, :ctx, :txt, :vec::vector, :resp::jsonb, "
+                    "VALUES (:tid, :ctx, :txt, CAST(:vec AS vector), CAST(:resp AS jsonb), "
                     "now() + make_interval(secs => :ttl)) "
                     "ON CONFLICT (tenant_id, context_hash, text_hash) "
                     "DO UPDATE SET response = EXCLUDED.response, "
