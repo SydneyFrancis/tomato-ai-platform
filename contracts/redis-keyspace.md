@@ -1,9 +1,10 @@
 # Redis keyspace contract
 
 Shared by `platform` (config, prompts, evals, refunds), `gateway` (limits and
-budgets) and `ai-service` (semantic cache, traces). Changing a key that more
-than one service uses is a breaking change for all of them. Circuit breaker
-state is not in Redis; each ai-service worker keeps its own in memory.
+budgets) and `ai-service` (traces). The semantic cache is in Postgres
+(pgvector), not Redis. Changing a key that more than one service uses is a
+breaking change for all of them. Circuit breaker state is not in Redis; each
+ai-service worker keeps its own in memory.
 
 Money is stored as integer **micro-INR** (1 INR = 1,000,000 micro-INR) so that
 Lua and every language do exact integer arithmetic.
@@ -20,7 +21,7 @@ to find anything.
 |---|---|---|---|---|
 | `tenants` | HASH | tenant_id -> name (may be empty). The list of all tenants | platform | platform, ai-service |
 | `tenant_sequence` | STRING | last number given out | platform | platform |
-| `tenant:{tenant_id}` | HASH | `tenant_id`, `status` (`active`/`disabled`), `tok_limit`, `inr_limit_micro` (0 or missing = unlimited), `routing_policy` (`default`/`cheapest`/`fastest`/`quality`), `blocked_topics` (optional JSON list of strings), `created_at`. A key whose tenant record is missing is refused | platform | gateway, platform, ai-service (`blocked_topics`) |
+| `tenant:{tenant_id}` | HASH | `tenant_id`, `status` (`active`/`disabled`), `tok_limit`, `inr_limit_micro` (0 or missing = unlimited), `routing_policy` (`default`/`cheapest`/`fastest`/`quality`), `budget_policy` (`soft`/`hard`, default `soft`), `blocked_topics` (optional JSON list of strings), `created_at`. A key whose tenant record is missing is refused | platform | gateway, platform, ai-service (`blocked_topics`) |
 | `tenant_members:{tenant_id}` | HASH | user id -> `viewer`/`member`/`owner`. On tenant 0 the role covers every tenant | platform | platform |
 | `bud:{tenant_id}` | HASH | `tok_used`, `inr_used_micro` | gateway (settlement), platform (reset, token refunds) | gateway, platform |
 | `api_keys:{tenant_id}` | HASH | key id -> sha256 of the API key | platform | platform |
@@ -37,8 +38,10 @@ to find anything.
 | `eval_run:{tenant_id}:{id}:results` | LIST | one JSON result per item | platform | platform |
 | `refund.processed:{tenant_id}` | SET | trace entry ids already checked | platform | platform |
 | `refund.log:{tenant_id}` | LIST | JSON refund records, newest first | platform | platform |
-| `sem_cache:{tenant_id}` | HASH | entry id -> JSON `{vec, resp, ts}`; at most 200 entries, each valid for 1 h | ai-service | ai-service |
-| `cache_metrics:{tenant_id}` | HASH | `hits`, `misses` | ai-service | ai-service |
+
+
+**Note:** Semantic cache entries are stored in Postgres (`cache_entries` table with pgvector), not Redis.
+Cache metrics (hits/misses) are tracked in-memory in the ai-service process.
 
 ## Not tenant-owned, and why
 
@@ -56,12 +59,14 @@ to find anything.
 
 ## Budget rule
 
-A request is admitted when `tok_used + input_estimate < tok_limit`. The gateway
-does not reserve output tokens. Instead it passes the remaining budget
-(`tok_limit - tok_used - input_estimate`) to ai-service via the
-`X-Tomato-Budget-Remaining-Tokens` header. ai-service caps the LLM call at
-`min(requested_max_tokens, remaining)`, so the response never exceeds the team's
-budget.
+A request is admitted when `tok_used < tok_limit` (a simple gate). The gateway
+does not estimate input tokens or reserve output tokens. Instead it passes the
+remaining budget (`tok_limit - tok_used`) to ai-service via the
+`X-Tomato-Budget-Remaining-Tokens` header, along with the team's `budget_policy`
+(`soft` or `hard`) via `X-Tomato-Budget-Policy`. ai-service does exact token
+counting with tiktoken and enforces the policy: in soft mode it caps
+`max_tokens` silently, in hard mode it rejects with 429 when `max_tokens`
+exceeds remaining budget.
 
 After the response, the gateway settles exact usage (`prompt + completion`
 tokens, INR from `price:{model}`) by incrementing `tok_used` and

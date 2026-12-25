@@ -4,9 +4,9 @@
 
 1. **Separation of concerns**: The gateway handles only access control (auth, throttle, budget). All AI work (guardrails, cache, routing, provider calls) lives in ai-service. Admin and observability live in platform.
 2. **Multi-tenancy**: One deployment serves all 40 teams. The tenant is the team, identified by a numeric ID. Each team has isolated rate limits (per key) and budgets (per team).
-3. **No-reservation budget model**: The gateway admits a request if `tok_used + input_estimate < tok_limit`. Settlement (adding real usage) is async after the response completes.
+3. **No-reservation budget model**: The gateway admits a request if `tok_used < tok_limit` (a simple gate). Exact token counting happens in ai-service using tiktoken. Settlement (adding real usage) is async after the response completes.
 4. **Provider-agnostic routing**: Model name determines provider (gpt-* -> OpenAI, gemini-* -> Gemini). Circuit breaker per provider, automatic fallback on failure.
-5. **Four-store architecture**: PostgreSQL primary for relational data (source of truth), PostgreSQL read replica for the MCP service's read-only queries, Redis for hot-path operations (rate limits, budgets, caches, traces), in-process vectors for semantic similarity search.
+5. **Three-store architecture**: PostgreSQL primary for relational data and semantic cache vectors via pgvector (source of truth), PostgreSQL read replica for the MCP service's read-only queries, Redis for hot-path operations (rate limits, budgets, traces).
 6. **Contracts before code**: Services are polyglot, so `contracts/` (JSON Schema / OpenAPI) is the inter-service source of truth.
 
 ## Service Architecture
@@ -27,7 +27,7 @@
 │  3. Lua admit.lua (atomic):                              │
 │     - Team status check (enabled/disabled)               │
 │     - RPM rate limit (INCR + EXPIRE per key)             │
-│     - Budget check (tok_used + estimate < tok_limit)     │
+│     - Budget gate (tok_used >= tok_limit)                │
 │  4. Forward to ai-service with internal headers          │
 │  5. Relay response (SSE stream or JSON)                  │
 │  6. Async: Lua settle.lua (add real usage to budget)     │
@@ -46,9 +46,9 @@
 │  2. Guardrails:                                          │
 │     - Blocked topic detection (regex patterns)           │
 │     - PII redaction (email, phone, Aadhaar, PAN, etc.)   │
-│  3. Semantic cache lookup:                               │
+│  3. Semantic cache lookup (pgvector):                     │
 │     - Trigram hash to 256-d vector                       │
-│     - Cosine similarity search (per-tenant)              │
+│     - Cosine similarity in Postgres (per-tenant, RLS)    │
 │     - Hit: return cached response, skip billing          │
 │  4. Provider routing:                                    │
 │     - Model name -> provider (gpt-* -> openai, etc.)     │
@@ -56,7 +56,7 @@
 │     - Fallback: try remaining providers in order         │
 │  5. Provider call (stream or JSON)                       │
 │  6. JSON schema validation with LLM repair retry         │
-│  7. Cache store (non-streaming responses, TTL=300s)      │
+│  7. Cache store (non-streaming responses, TTL=3600s)     │
 │  8. Emit trace event                                     │
 └─────────────────────────────────────────────────────────┘
                       │
@@ -70,7 +70,7 @@
 
 ## Data Architecture
 
-### Four stores, four concerns
+### Three stores, three concerns
 
 ```
 ┌──────────────────────────────────────────────────────────┐
@@ -102,11 +102,8 @@
 │  refund.log:{tid} - refund history                       │
 └──────────────────────────────────────────────────────────┘
 
-┌──────────────────────────────────────────────────────────┐
-│  In-process vectors (ai-service)                         │
-│  Semantic cache: trigram-hash to 256-d, cosine sim       │
-│  Per-tenant isolation, LRU eviction, TTL expiry          │
-└──────────────────────────────────────────────────────────┘
+Semantic cache vectors stored in cache_entries table (pgvector vector(256)),
+cosine distance computed in Postgres, per-tenant isolation via RLS, TTL expiry.
 ```
 
 ### PostgreSQL schema highlights
@@ -126,15 +123,14 @@ ChatCompletions()
   ├── extractBearer(r) -> token
   ├── readBody(r) -> raw bytes
   ├── parseRequest(raw) -> ChatRequest (model, messages, stream, tools)
-  ├── estimateInputTokens(raw) -> len(raw)/4
-  ├── limiter.Admit(token, model, estimate)
+  ├── limiter.Admit(token)
   │     └── admit.lua (atomic Redis)
-  │           ├── HGETALL apikey:{sha256(token)} -> tenant_id, status
-  │           ├── team status != "enabled" -> reject 403
+  │           ├── HMGET apikey:{sha256(token)} -> key_id, tenant_id, rpm, status
+  │           ├── team status != "active" -> reject 403
   │           ├── INCR rl:{tenant_id}:{key_id}:{minute} + EXPIRE 120s
   │           │     └── count > rpm_limit -> reject 429
-  │           └── HGET bud:{tenant_id} tok_used
-  │                 └── tok_used + estimate > tok_limit -> reject 429
+  │           └── HMGET bud:{tenant_id} tok_used
+  │                 └── tok_used >= tok_limit -> reject 429
   ├── buildUpstreamRequest(raw, headers)
   │     └── POST http://ai-service:8000/v1/chat/completions
   │           + X-Tomato-Tenant, X-Tomato-Request-Id, etc.
@@ -155,7 +151,7 @@ ChatCompletions()
 
 **Lua scripts for atomicity**: `admit.lua` combines key lookup + team status + RPM check + budget check in one Redis round trip. No race conditions between concurrent requests checking the same budget.
 
-**No-reservation model**: We don't reserve tokens upfront because the output length is unknown. Instead: admit if `used + input_estimate < limit`, then settle actual usage after response. A team can slightly overshoot their limit on concurrent requests, but this is acceptable for an internal platform.
+**No-reservation model**: We don't reserve tokens upfront because the output length is unknown. Instead: admit if `used < limit` (a simple gate), pass remaining budget to ai-service which does exact token counting with tiktoken, then settle actual usage after response. A team can slightly overshoot their limit on concurrent requests, but this is acceptable for an internal platform.
 
 **Buffered trace channel**: Trace events go through a Go channel (buffer=4096) with a background goroutine writing to Redis XADD. The hot path never blocks on trace I/O. If the channel is full, events are dropped (non-blocking send).
 
@@ -178,18 +174,19 @@ Regex-based detection, runs before cache lookup:
 | SSN (123-45-6789) | Redact -> `[SSN]` |
 | Credit card (16 digits) | Redact -> `[CREDIT_CARD]` |
 
-### Semantic Cache
+### Semantic Cache (pgvector)
 
 ```
 Input: model + messages array
-  -> Normalize: lowercase, collapse whitespace
-  -> Trigram hash to 256-dimension vector
-  -> Cosine similarity search (per-tenant, in Redis)
-     Hit:  return cached response (skip provider, skip billing)
-     Miss: call provider, then store with TTL
+  -> context_hash: SHA-256 of model + all messages except last (must match exactly)
+  -> text_hash: SHA-256 of last message (for upsert dedup)
+  -> Trigram hash last message to 256-dimension vector
+  -> Cosine similarity search in Postgres (per-tenant, RLS enforced)
+     Hit (score >= 0.85):  return cached response (skip provider, skip billing)
+     Miss: call provider, then INSERT into cache_entries with TTL
 ```
 
-Cache hits set `X-Tomato-Cache: hit` header. Per-tenant isolation. LRU eviction at 200 entries per context. TTL-based expiry.
+Cache hits set `X-Tomato-Cache: hit` header. Per-tenant isolation via RLS on `cache_entries`. TTL-based expiry (`expires_at` column, default 1 hour).
 
 ### Circuit Breaker (per provider)
 

@@ -52,7 +52,7 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
             │                   AI SERVICE (Python :8000)                  │
             │                                                             │
             │   Guardrails: blocked topics + PII redaction                │
-            │   Semantic cache: trigram-hash 256-d vectors (cosine sim)   │
+            │   Semantic cache: trigram-hash 256-d vectors (pgvector)      │
             │   Provider routing: policy-based + circuit breaker          │
             │   JSON schema validation with LLM repair                    │
             │   Trace emission: Redis Streams + Postgres persistence      │
@@ -92,7 +92,7 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
 | Service | Language | Port | Responsibility |
 |---------|----------|------|----------------|
 | **Gateway** | Go | 8080 | API key auth, per-key RPM rate limiting, per-team budget admission, SSE relay, async budget settlement, trace emission |
-| **AI Service** | Python 3.12 | 8000 | PII redaction, topic guardrails, semantic cache (per-tenant + cross-team shared), multi-provider routing with circuit breaker, health checks, and fallback, JSON schema validation, OpenTelemetry export |
+| **AI Service** | Python 3.12 | 8000 | PII redaction, topic guardrails, semantic cache (per-tenant, pgvector), multi-provider routing with circuit breaker, health checks, and fallback, JSON schema validation, OpenTelemetry export |
 | **Platform** | Python 3.12 | 8001 | JWT session auth, RBAC, team/key/user CRUD, budget management, prompt versioning, eval runner, dashboard analytics, refund agent, cost anomaly detection, audit log |
 | **Admin UI** | React 18 / TS | 3000 | SPA dashboard: real-time metrics (p50/p95/p99 latency, error rate, by-team/provider/model breakdowns), team management, prompt editor, eval harness, prompt playground |
 | **MCP Service** | Python 3.12 | 8002 | Model Context Protocol server with 6 tools (sql_query, get_traces, get_analytics, get_eval_results, get_team_stats, get_schema), SQL guardrails, read-only DB access |
@@ -104,7 +104,7 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
 | **PostgreSQL 17** (pgvector) | Relational | Users, teams, memberships, API keys, budgets, prompts, datasets, eval runs/results, usage events, request traces, audit log, semantic cache vectors |
 | **Redis 7** | In-memory | Hot-path rate limit counters (TTL), budget accumulators (Lua scripts), API key lookup cache, trace streams, login throttle counters, refund tracking |
 | **PostgreSQL Read Replica** | Relational | Streaming replication from primary, read-only access for MCP service, SQL guardrails (keyword blocklist, LIMIT enforcement) |
-| **FAISS** (in-process) | Vector | Trigram-hashed 256-d embeddings for semantic cache similarity search within ai-service |
+| **pgvector** (in PostgreSQL) | Vector | Trigram-hashed 256-d embeddings for semantic cache similarity search, cosine distance in Postgres |
 
 ---
 
@@ -377,11 +377,11 @@ Each team is a **tenant** with an auto-assigned numeric ID. Users hold roles per
 ### Unit tests
 
 ```bash
-# AI service (23 tests: routing, circuit breaker, guardrails, JSON validation)
-cd services/ai-service && python -m pytest tests/ -v
+# AI service (48 tests: cache, routing, circuit breaker, guardrails, JSON validation, schemas)
+cd tests/ai-service && python -m pytest -v
 
-# Platform service (117 tests: auth, RBAC, teams, keys, budgets, prompts, evals, playground, access control)
-cd services/platform && pip install -r requirements-dev.txt && python -m pytest tests/ -v
+# Platform service (68 tests: auth, RBAC, teams, keys, budgets, prompts, evals, access control)
+cd tests/platform && python -m pytest -v
 
 # DB schema tests
 cd db && python -m pytest tests/ -v
@@ -437,37 +437,35 @@ tomato-ai-platform/
 │   │       └── metrics/          #   metrics.go: Prometheus counters
 │   │
 │   ├── ai-service/               # Python - guardrails, cache, routing, provider calls
-│   │   ├── app/
-│   │   │   ├── main.py           #   FastAPI app, startup, internal token check
-│   │   │   ├── completions.py    #   Core handler: guardrails -> cache -> route -> respond
-│   │   │   ├── routing.py        #   Policy-based routing with circuit breaker
-│   │   │   ├── guardrails.py     #   PII regex patterns, blocked topic detection
-│   │   │   ├── cache.py          #   Trigram-hash semantic cache (256-d vectors) + cross-team shared cache
-│   │   │   ├── json_validator.py #   JSON schema validation with LLM repair
-│   │   │   ├── otel_exporter.py  #   OpenTelemetry span export (opt-in OTLP gRPC)
-│   │   │   ├── health_checker.py #   Proactive provider health pings (30s interval)
-│   │   │   ├── providers/        #   OpenAI, Gemini, Mock provider adapters
-│   │   │   └── config.py         #   Pydantic settings
-│   │   └── tests/                #   23 unit tests
+│   │   └── app/
+│   │       ├── main.py           #   FastAPI app, startup, internal token check
+│   │       ├── completions.py    #   Core handler: guardrails -> cache -> route -> respond
+│   │       ├── routing.py        #   Policy-based routing with circuit breaker
+│   │       ├── guardrails.py     #   PII regex patterns, blocked topic detection
+│   │       ├── cache.py          #   Trigram-hash semantic cache (256-d vectors, pgvector in Postgres)
+│   │       ├── json_validator.py #   JSON schema validation with LLM repair
+│   │       ├── otel_exporter.py  #   OpenTelemetry span export (opt-in OTLP gRPC)
+│   │       ├── health_checker.py #   Proactive provider health pings (30s interval)
+│   │       ├── providers/        #   OpenAI, Gemini, Mock provider adapters
+│   │       └── config.py         #   Pydantic settings
 │   │
 │   ├── platform/                 # Python - admin API, dashboard, refund agent
-│   │   ├── app/
-│   │   │   ├── main.py           #   FastAPI with lifespan, Postgres + Redis setup
-│   │   │   ├── auth.py           #   JWT cookie sessions, cross-site protection
-│   │   │   ├── roles.py          #   RBAC: viewer/member/owner, permissions
-│   │   │   ├── models.py         #   14 SQLAlchemy ORM models
-│   │   │   ├── database.py       #   Async engine + session factory
-│   │   │   ├── store.py           #   Store: teams, keys, pricing, prompts, evals, dashboard
-│   │   │   ├── user_store.py     #   UserStore: users, memberships, links, audit
-│   │   │   ├── redis_keys.py     #   Tenant-scoped Redis key construction
-│   │   │   ├── eval_runner.py    #   Async eval with accuracy + LLM judge scoring
-│   │   │   ├── refund_agent.py   #   Auto/manual refund for provider errors
-│   │   │   ├── resolution_agent.py #  LLM-powered refund resolution (tool-calling)
-│   │   │   ├── anomaly.py        #   Cost anomaly detection (2.5x spend spike alerts)
-│   │   │   ├── routes/           #   14 route modules (auth, teams, keys, playground, etc.)
-│   │   │   ├── create_admin.py   #   CLI: claim root account
-│   │   │   └── create_demo.py    #   CLI: create demo team + user
-│   │   └── tests/                #   117 unit tests
+│   │   └── app/
+│   │       ├── main.py           #   FastAPI with lifespan, Postgres + Redis setup
+│   │       ├── auth.py           #   JWT cookie sessions, cross-site protection
+│   │       ├── roles.py          #   RBAC: viewer/member/owner, permissions
+│   │       ├── models.py         #   14 SQLAlchemy ORM models
+│   │       ├── database.py       #   Async engine + session factory
+│   │       ├── store.py          #   Store: teams, keys, pricing, prompts, evals, dashboard
+│   │       ├── user_store.py     #   UserStore: users, memberships, links, audit
+│   │       ├── redis_keys.py     #   Tenant-scoped Redis key construction
+│   │       ├── eval_runner.py    #   Async eval with accuracy + LLM judge scoring
+│   │       ├── refund_agent.py   #   Auto/manual refund for provider errors
+│   │       ├── resolution_agent.py #  LLM-powered refund resolution (tool-calling)
+│   │       ├── anomaly.py        #   Cost anomaly detection (2.5x spend spike alerts)
+│   │       ├── routes/           #   14 route modules (auth, teams, keys, playground, etc.)
+│   │       ├── create_admin.py   #   CLI: claim root account
+│   │       └── create_demo.py    #   CLI: create demo team + user
 │   │
 │   ├── admin-ui/                 # React 18 + TypeScript + Tailwind CSS
 │   │   └── src/
@@ -493,6 +491,8 @@ tomato-ai-platform/
 │   └── schemas/                  #   JSON schemas for requests/responses
 │
 ├── tests/
+│   ├── ai-service/               # 48 unit tests (cache, routing, circuit breaker, guardrails, JSON validation, schemas)
+│   ├── platform/                 # 68 unit tests (auth, RBAC, teams, keys, budgets, prompts, evals, access control)
 │   └── e2e_test.py               # 44 end-to-end tests covering M1-M8 + G2
 │
 ├── deploy/
@@ -532,14 +532,14 @@ The gateway is the hot path: every API call passes through it. Go's `net/http` w
 
 ### No-reservation budget model
 
-The gateway admits if `tok_used + input_estimate < tok_limit` without reserving tokens. Settlement adds real usage after the response completes. A team can slightly overshoot on concurrent requests, but this is acceptable for an internal platform where the alternative (blocking until output length is known) would add significant latency.
+The gateway admits if `tok_used < tok_limit` (a simple gate). Exact token counting happens in ai-service after model resolution, using tiktoken. Settlement adds real usage after the response completes. A team can slightly overshoot on concurrent requests, but this is acceptable for an internal platform where the alternative (blocking until output length is known) would add significant latency.
 
 ### Four-store architecture
 
 - **PostgreSQL primary**: Source of truth for all relational data. Row-Level Security (RLS) enforces tenant isolation at the database level as a safety net. The `tomato_platform` role has least-privilege grants (no TRUNCATE, limited DELETE). The `tomato_ai` role has read/write/delete access for trace persistence.
 - **PostgreSQL read replica**: Streaming replication from primary via `pg_basebackup`. Used exclusively by the MCP service for read-only SQL queries with guardrails (keyword blocklist, LIMIT enforcement, connection-level read-only).
 - **Redis**: Hot-path only. Rate limit counters expire automatically (TTL). Budget accumulators are updated atomically via Lua. Trace streams use `MAXLEN~` for bounded memory.
-- **In-process vector search**: The semantic cache uses trigram hashing to 256-dimension vectors with cosine similarity. This avoids a separate vector database and keeps cache lookups in the single-digit millisecond range.
+- **pgvector**: The semantic cache uses trigram hashing to 256-dimension vectors stored in the `cache_entries` table with pgvector's cosine distance operator. This keeps all persistent data in one database (Postgres) and avoids a separate vector service.
 
 ### Separation of concerns
 
@@ -570,7 +570,7 @@ One deployment serves all teams. The tenant is the team, identified by a numeric
 
 - PostgreSQL RLS on all tenant-scoped tables (13 tables + cache_entries).
 - Application-level `tenant_id` filtering on every query (RLS is the safety net, not the primary mechanism, for performance reasons documented in the schema).
-- Semantic cache entries are strictly per-tenant, even for All-teams sessions.
+- Semantic cache entries are strictly per-tenant via RLS on `cache_entries` table.
 - Login throttling: per-email and per-IP counters in Redis with sliding window.
 
 ### Password handling
@@ -594,7 +594,7 @@ One deployment serves all teams. The tenant is the team, identified by a numeric
 | **M1** | Gateway with SSE streaming | Go proxy with event-by-event SSE relay, usage extraction from stream chunks | Done |
 | **M2** | Routing policies + fallback | Policy-based routing (cheapest/fastest/quality), circuit breaker per provider (5 failures -> 30s open), automatic fallback | Done |
 | **M3** | Per-team budgets | Token + INR limits, atomic Lua admission, async settlement with real usage, budget reset | Done |
-| **M4** | Semantic cache | Trigram-hash 256-d vectors, cosine similarity, per-tenant isolation, TTL expiry, LRU eviction | Done |
+| **M4** | Semantic cache | Trigram-hash 256-d vectors in pgvector, cosine similarity, per-tenant isolation via RLS, TTL expiry | Done |
 | **M5** | PII redaction + guardrails | Regex: email, phone (Indian +91 and intl), Aadhaar, PAN, SSN, credit card. Blocked topic detection | Done |
 | **M6** | Prompt registry + eval | Versioned prompts with template rendering, datasets, eval runner with accuracy scoring and LLM judge | Done |
 | **M7** | Traces + dashboard | Redis streams, p50/p95/p99 latency, error rate, by-team/provider/model breakdowns, timeline | Done |
@@ -606,7 +606,7 @@ One deployment serves all teams. The tenant is the team, identified by a numeric
 | **Bonus** | OpenTelemetry export | Opt-in OTLP gRPC span export for every LLM call (request_id, provider, model, latency, tokens) | Done |
 | **Bonus** | Cost anomaly detection | Per-team hourly spend tracking in Redis sorted sets, 2.5x spike alerts via email | Done |
 | **Bonus** | Provider health checks | Proactive 30s pings to each provider, unhealthy providers deprioritized in routing | Done |
-| **Bonus** | Cross-team shared cache | Shared semantic cache layer checked on per-tenant miss, multiplies cache hit rate across teams | Done |
+| **Bonus** | Per-team budget policy | Configurable soft (cap max_tokens) or hard (reject 429) budget enforcement per team | Done |
 | **Bonus** | Prompt playground | Admin UI chat interface with model selector, prompt templates, variable substitution, proxied completions | Done |
 
 ---

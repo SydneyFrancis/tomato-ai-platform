@@ -48,7 +48,8 @@ for streams the gateway forces `stream_options.include_usage = true`.
 | `X-Tomato-Internal-Token` | Shared secret; ai-service rejects requests without it |
 | `X-Tomato-Tenant` | Tenant number resolved from the key |
 | `X-Tomato-Key` | Key id (never the key itself) |
-| `X-Tomato-Budget-Remaining-Tokens` | Tokens left after the input estimate; omitted when the team has no token limit |
+| `X-Tomato-Budget-Remaining-Tokens` | Tokens left (`tok_limit - tok_used`); omitted when the team has no token limit |
+| `X-Tomato-Budget-Policy` | Team budget policy: `soft` (cap max_tokens silently) or `hard` (reject 429 when max_tokens won't fit) |
 | `X-Tomato-Routing-Policy` | Team policy: `default`, `cheapest`, `fastest` or `quality` |
 | `X-Request-Id` | Request id |
 | `X-Tomato-Chaos` | Passed through from the client |
