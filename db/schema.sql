@@ -375,4 +375,16 @@ INSERT INTO mock_orders (tenant_id, order_id, customer, product, amount_inr, sta
   (1, 'ORD-1005', 'Vikram Joshi', 'Webcam HD 1080p', 2199, 'cancelled', now() - interval '1 day'),
   (1, 'ORD-1006', 'Deepa Nair', 'Monitor Light Bar', 1599, 'delivered', now() - interval '6 days'),
   (1, 'ORD-1007', 'Rajesh Kumar', 'Wireless Mouse Ergonomic', 899, 'delivered', now() - interval '7 days'),
-  (1, 'ORD-1008', 'Anita Verma', 'Phone Case Premium', 499, 'returned', now() - interval '8 days');
+  (1, 'ORD-1008', 'Anita Verma', 'Phone Case Premium', 499, 'returned', now() - interval '8 days'),
+  (1, 'ORD-1009', 'Kavita Reddy', 'Bluetooth Speaker Mini', 1799, 'delivered', now() - interval '10 days'),
+  (1, 'ORD-1010', 'Suresh Menon', 'Portable Charger 20000mAh', 1499, 'pending', now() - interval '1 day'),
+  (1, 'ORD-1011', 'Meera Iyer', 'Smart Watch Band', 3499, 'shipped', now() - interval '2 days'),
+  (1, 'ORD-1012', 'Rohit Agarwal', 'SSD External 1TB', 5999, 'delivered', now() - interval '12 days'),
+  (1, 'ORD-1013', 'Pooja Deshmukh', 'Noise Cancelling Headphones', 7999, 'cancelled', now() - interval '3 days'),
+  (1, 'ORD-1014', 'Arjun Malhotra', 'Tablet Stand Adjustable', 899, 'delivered', now() - interval '15 days'),
+  (1, 'ORD-1015', 'Nisha Chopra', 'Wireless Charger Pad', 1199, 'returned', now() - interval '9 days'),
+  (2, 'ORD-2001', 'Kiran Rao', 'Mechanical Keyboard TKL', 4599, 'delivered', now() - interval '6 days'),
+  (2, 'ORD-2002', 'Sanjay Bhatt', 'USB Microphone Condenser', 3299, 'shipped', now() - interval '2 days'),
+  (2, 'ORD-2003', 'Divya Saxena', 'Webcam 4K Ultra', 4999, 'returned', now() - interval '5 days'),
+  (2, 'ORD-2004', 'Manish Tiwari', 'Desk Lamp LED', 1899, 'delivered', now() - interval '11 days'),
+  (2, 'ORD-2005', 'Ritu Kapoor', 'Mouse Pad XXL', 699, 'pending', now() - interval '1 day');

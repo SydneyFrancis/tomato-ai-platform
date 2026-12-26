@@ -4,6 +4,7 @@ import Layout from "./components/Layout";
 import AcceptLink from "./pages/AcceptLink";
 import Dashboard from "./pages/Dashboard";
 import Evals from "./pages/Evals";
+import Experiments from "./pages/Experiments";
 import Login from "./pages/Login";
 import Playground from "./pages/Playground";
 import Pricing from "./pages/Pricing";
@@ -44,6 +45,7 @@ export default function App() {
             <Route path="/pricing" element={<InTenant><Pricing /></InTenant>} />
             <Route path="/prompts" element={<InTenant><Prompts /></InTenant>} />
             <Route path="/evals" element={<InTenant><Evals /></InTenant>} />
+            <Route path="/experiments" element={<InTenant><Experiments /></InTenant>} />
             <Route path="/playground" element={<InTenant><Playground /></InTenant>} />
             <Route path="/users" element={<AdminOnly><Users /></AdminOnly>} />
             <Route path="*" element={<Navigate to="/" replace />} />

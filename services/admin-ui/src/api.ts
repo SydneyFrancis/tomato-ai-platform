@@ -168,6 +168,17 @@ export interface EvalSummaryRow {
   total_tokens: number;
 }
 
+export interface Experiment {
+  experiment_id: string;
+  tenant_id: number;
+  name: string;
+  status: string;
+  traffic_pct: number;
+  variant_a: Record<string, unknown>;
+  variant_b: Record<string, unknown>;
+  created_at: number;
+}
+
 export interface DashboardStats {
   total_teams: number;
   active_teams: number;
@@ -316,6 +327,12 @@ export const api = {
     request<{ choices?: { message?: { content?: string } }[] }>("/api/playground/completions", {
       method: "POST", body: JSON.stringify({ model, messages }),
     }),
+
+  listExperiments: (tenantId: number) => request<Experiment[]>(`/api/teams/${tenantId}/experiments`),
+  createExperiment: (tenantId: number, data: { name: string; traffic_pct: number; variant_a: Record<string, unknown>; variant_b: Record<string, unknown> }) =>
+    request<Experiment>(`/api/teams/${tenantId}/experiments`, { method: "POST", body: JSON.stringify(data) }),
+  updateExperiment: (tenantId: number, id: string, data: Partial<Experiment>) =>
+    request<Experiment>(`/api/teams/${tenantId}/experiments/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
 
   dashboardStats: () => request<DashboardStats>("/api/dashboard/stats"),
   traces: (count: number) => request<TraceEvent[]>(`/api/dashboard/traces?count=${count}`),

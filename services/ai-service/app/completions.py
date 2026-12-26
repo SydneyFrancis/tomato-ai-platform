@@ -154,6 +154,7 @@ class CompletionService:
                 _replace_content(answer, OUTPUT_REFUSAL)
         if call.req["json_schema"]:
             answer = await self._repair_json(call, provider, body, answer)
+        _enforce_max_tokens(answer, call.req.get("max_tokens"))
 
         self._save_to_cache(call, answer)
         self._trace(call, provider=name, answer=answer, fallback=fallback)
@@ -327,6 +328,28 @@ def _replace_content(answer: dict, replacement: str) -> None:
         msg = choice.get("message", {})
         if "content" in msg:
             msg["content"] = replacement
+
+
+def _enforce_max_tokens(answer: dict, max_tokens: int | None) -> None:
+    if not max_tokens:
+        return
+    usage = answer.get("usage") or {}
+    if usage.get("completion_tokens", 0) > max_tokens:
+        content = _first_content(answer)
+        if content:
+            words = content.split()
+            trimmed = []
+            tokens = 0
+            for word in words:
+                tokens += (len(word) + 3) // 4
+                if tokens > max_tokens:
+                    break
+                trimmed.append(word)
+            _replace_content(answer, " ".join(trimmed))
+            usage["completion_tokens"] = max_tokens
+            usage["total_tokens"] = usage.get("prompt_tokens", 0) + max_tokens
+            for choice in answer.get("choices", []):
+                choice["finish_reason"] = "length"
 
 
 def _prompt_preview(messages: list[dict]) -> str:

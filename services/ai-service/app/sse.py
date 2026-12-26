@@ -38,6 +38,11 @@ def collect(chunks: list[bytes], model: str) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "assistant", "content": "".join(content)}
     if tool_calls:
         message |= {"content": message["content"] or None, "tool_calls": [tool_calls[i] for i in sorted(tool_calls)]}
+    usage = answer.get("usage") or {}
+    if not usage.get("completion_tokens") and content:
+        text = "".join(content)
+        estimated = (len(text) + 3) // 4
+        answer["usage"] = {**usage, "completion_tokens": estimated, "total_tokens": usage.get("prompt_tokens", 0) + estimated}
     return {**answer, "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}]}
 
 

@@ -21,6 +21,7 @@ from .tools import (
     get_team_stats,
     get_traces,
     list_tables,
+    nl_to_sql,
     sql_query,
 )
 
@@ -135,6 +136,8 @@ async def _dispatch(tool_name: str, params: dict):
         if tid is None:
             return {"error": "tenant_id is required"}
         return await get_team_stats(sf, rdb, tid)
+    if tool_name == "nl_to_sql":
+        return await nl_to_sql(sf, rdb, params.get("question", ""), params.get("tenant_id"))
     if tool_name == "get_experiment_metrics":
         tid = params.get("tenant_id")
         eid = params.get("experiment_id")

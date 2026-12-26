@@ -121,6 +121,24 @@ TOOL_DEFINITIONS = [
         },
     },
     {
+        "name": "nl_to_sql",
+        "description": (
+            "Convert a natural language question about the platform data into SQL, "
+            "execute it, and return the results. Uses the platform's own LLM to translate. "
+            "Examples: 'How many requests did team 1 make today?', "
+            "'Which model has the highest error rate?', "
+            "'Show the top 5 most expensive requests'."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "Natural language question about the data"},
+                "tenant_id": {"type": "integer", "description": "Tenant ID for RLS scope (optional)"},
+            },
+            "required": ["question"],
+        },
+    },
+    {
         "name": "get_experiment_metrics",
         "description": (
             "Get A/B experiment metrics: per-variant request count, error rate, "
@@ -355,6 +373,53 @@ async def get_team_stats(
     team["inr_used_micro"] = int(budget.get("inr_used_micro", 0))
     team["trace_event_count"] = await rdb.xlen(f"{TRACE_STREAM_PREFIX}{tenant_id}")
     return {"team": team}
+
+
+NL_TO_SQL_PROMPT = (
+    "You are a SQL expert. Given the following PostgreSQL schema, convert the user's question "
+    "into a single SELECT query. Return ONLY the SQL query, no explanation.\n\n"
+    "Schema:\n{schema}\n\nQuestion: {question}\n\nSQL:"
+)
+
+
+async def nl_to_sql(
+    sf: async_sessionmaker[AsyncSession],
+    rdb: aioredis.Redis,
+    question: str,
+    tenant_id: int | None = None,
+    gateway_url: str = "http://ai-service:8000",
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Convert natural language to SQL via the platform's own LLM, then execute it."""
+    import httpx
+
+    schema_info = await list_tables(sf)
+    schema_text = "\n".join(
+        f"  {table}: {', '.join(c['column'] + ' ' + c['type'] for c in cols)}"
+        for table, cols in schema_info.get("tables", {}).items()
+    )
+    prompt = NL_TO_SQL_PROMPT.format(schema=schema_text, question=question)
+
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    body = {
+        "model": "qwen2.5:0.5b",
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 512,
+        "temperature": 0,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            resp = await client.post(f"{gateway_url}/v1/chat/completions", json=body, headers=headers)
+            resp.raise_for_status()
+            generated_sql = resp.json()["choices"][0]["message"]["content"].strip()
+    except Exception as exc:
+        return {"error": f"LLM generation failed: {exc}", "question": question}
+
+    generated_sql = generated_sql.strip("`").removeprefix("sql\n").removeprefix("sql").strip()
+    result = await sql_query(sf, generated_sql, tenant_id)
+    return {"question": question, "generated_sql": generated_sql, **result}
 
 
 async def get_experiment_metrics(

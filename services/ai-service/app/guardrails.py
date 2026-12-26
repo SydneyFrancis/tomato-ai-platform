@@ -19,16 +19,20 @@ _AADHAAR_HINDI = re.compile(
     rf"{_DEVANAGARI_DIGIT}{{4}}[\s\-]?{_DEVANAGARI_DIGIT}{{4}}[\s\-]?{_DEVANAGARI_DIGIT}{{4}}"
 )
 _HINDI_NAME = re.compile(
-    r"(?:श्री(?:मती)?|सुश्री|कुमार(?:ी)?)\s+[\u0900-\u097F][\u0900-\u097F\s]{2,30}"
+    r"(?:श्री(?:मती)?|सुश्री|कुमार(?:ी)?|डॉ\.?|प्रो(?:फ)?\.?|पंडित|स्वामी|बाबू|साहब)\s+"
+    r"[\u0900-\u097F][\u0900-\u097F\s]{2,30}"
 )
 _HINDI_ADDRESS = re.compile(
-    r"(?:गली|मोहल्ला|मकान|भवन|नगर|जिला|तहसील|ग्राम|पिन\s*कोड)"
-    r"[\s:,\-]+[\u0900-\u097F\d\s,\-]{5,60}"
+    r"(?:गली|मोहल्ला|मकान|भवन|नगर|जिला|तहसील|ग्राम|पिन\s*कोड|पता|निवासी|वार्ड|सेक्टर|ब्लॉक)"
+    r"[\s:,\-।]+[\u0900-\u097F\d\s,\-।/]+(?:\d{6}|[\u0900-\u097F]{3,})"
+)
+_HINDI_MIXED_PHONE = re.compile(
+    r"(?:फ़?ोन|मोबाइल|संपर्क|नंबर)\s*[:.\-]?\s*\+?(?:91|९१)?\s*[6-9\u0966-\u096F][\d\u0966-\u096F\s\-]{8,12}"
 )
 
 _PATTERNS = [
     _EMAIL, _PHONE_IN, _PHONE_INTL, _AADHAAR, _PAN, _SSN, _CREDIT_CARD,
-    _PHONE_HINDI, _AADHAAR_HINDI, _HINDI_NAME, _HINDI_ADDRESS,
+    _PHONE_HINDI, _AADHAAR_HINDI, _HINDI_NAME, _HINDI_ADDRESS, _HINDI_MIXED_PHONE,
 ]
 
 _BLOCKED_TOPICS = [
