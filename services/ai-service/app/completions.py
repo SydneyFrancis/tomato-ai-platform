@@ -175,18 +175,26 @@ class CompletionService:
         self, call: Call, name: str, first: bytes, rest: AsyncIterator[bytes], *, fallback: bool,
     ) -> AsyncIterator[bytes]:
         chunks = [first]
-        complete, status = False, 200
+        complete, status, blocked = False, 200, False
+        check_interval = 10
         try:
             yield first
             async for chunk in rest:
                 chunks.append(chunk)
+                if self._guardrails_enabled and len(chunks) % check_interval == 0:
+                    partial = sse.collect(chunks, call.req["model"])
+                    content = _first_content(partial)
+                    if content and guardrails.check_output(content):
+                        log.warning("mid-stream guardrail triggered for %s at chunk %d", call.request_id, len(chunks))
+                        blocked = True
+                        yield _sse_refusal_chunk()
+                        break
                 yield chunk
-            complete = True
+            complete = not blocked
         except PROVIDER_ERRORS as exc:
             status = 500
             log.warning("stream from %s broke: %s", name, exc)
         finally:
-            # Also reached when the client goes away, where complete is still False: half an answer is not cached.
             answer = sse.collect(chunks, call.req["model"])
             if self._guardrails_enabled:
                 _redact_response(answer)
@@ -281,6 +289,12 @@ class CompletionService:
             "response_preview": (_first_content(answer) or "")[:TRACE_PREVIEW_CHARS],
             "experiment_id": call.experiment_id, "variant": call.variant,
         }))
+
+
+def _sse_refusal_chunk() -> bytes:
+    import json as _json
+    event = {"choices": [{"delta": {"content": f"\n\n[{OUTPUT_REFUSAL}]"}, "finish_reason": "content_filter"}]}
+    return f"data: {_json.dumps(event)}\n\ndata: [DONE]\n\n".encode()
 
 
 async def _open_stream(provider: OpenAIProvider, body: dict) -> tuple[bytes, AsyncIterator[bytes]]:

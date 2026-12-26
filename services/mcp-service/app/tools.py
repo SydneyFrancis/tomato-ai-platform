@@ -404,7 +404,7 @@ async def nl_to_sql(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     body = {
-        "model": "qwen2.5:0.5b",
+        "model": "qwen/qwen3.8-27b",
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 512,
         "temperature": 0,

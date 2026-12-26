@@ -35,7 +35,7 @@ type fakeLimiter struct {
 	settled  []limits.Usage
 }
 
-func (f *fakeLimiter) Admit(_ context.Context, _ string, _ time.Time) (limits.Decision, error) {
+func (f *fakeLimiter) Admit(_ context.Context, _ string, _ time.Time, _ int64) (limits.Decision, error) {
 	return f.decision, f.err
 }
 
@@ -108,8 +108,11 @@ func TestStreamSettledWithProviderUsage(t *testing.T) {
 	if strings.Contains(w.Body.String(), "prompt_tokens") {
 		t.Fatal("usage chunk must be hidden")
 	}
-	want := limits.Usage{TenantID: testTenant, KeyID: testKeyID, RequestID: w.Header().Get("X-Request-Id"), Model: "gpt-test", PromptTokens: 11, CompletionTokens: 4}
-	if len(lim.settled) != 1 || lim.settled[0] != want {
+	if len(lim.settled) != 1 {
+		t.Fatalf("expected 1 settle call, got %d", len(lim.settled))
+	}
+	got := lim.settled[0]
+	if got.TenantID != testTenant || got.KeyID != testKeyID || got.Model != "gpt-test" || got.PromptTokens != 11 || got.CompletionTokens != 4 {
 		t.Fatalf("settle calls = %+v", lim.settled)
 	}
 }

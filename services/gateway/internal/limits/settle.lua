@@ -1,4 +1,4 @@
--- Add real usage to the team's budget. No reservation to remove.
+-- Add real usage to the team's budget and release the reservation.
 -- KEYS[1] bud:{tenant_id}
 -- ARGV[1] model that answered
 -- ARGV[2] prompt tokens
@@ -7,6 +7,7 @@
 -- ARGV[5] request id
 -- ARGV[6] key id
 -- ARGV[7] how many entries usage.events keeps
+-- ARGV[8] estimated tokens reserved at admission
 
 local prompt = tonumber(ARGV[2]) or 0
 local completion = tonumber(ARGV[3]) or 0
@@ -19,6 +20,12 @@ if prompt + completion > 0 then
   cost = math.ceil(prompt * (tonumber(price[1]) or 0) / 1000 + completion * (tonumber(price[2]) or 0) / 1000)
 end
 
+local reserved = tonumber(ARGV[8]) or 0
+if reserved > 0 then
+  local cur = tonumber(redis.call('HGET', KEYS[1], 'tok_reserved')) or 0
+  local dec = math.min(reserved, cur)
+  if dec > 0 then redis.call('HINCRBY', KEYS[1], 'tok_reserved', -dec) end
+end
 redis.call('HINCRBY', KEYS[1], 'tok_used', prompt + completion)
 local new_used = redis.call('HINCRBY', KEYS[1], 'inr_used_micro', cost)
 

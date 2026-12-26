@@ -17,6 +17,9 @@
 	handle /api/* {
 		reverse_proxy platform:8001
 	}
+	handle /jaeger* {
+		reverse_proxy jaeger:16686
+	}
 	handle {
 		reverse_proxy admin-ui:3000
 	}

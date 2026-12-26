@@ -1,9 +1,10 @@
 -- Admission in one round trip: key lookup, per-key rpm, team budget gate.
--- The gateway checks whether the team has any budget left. Exact token
--- counting happens in ai-service after model resolution, using a proper
--- tokenizer. Settlement adds real usage after the response.
+-- Atomically checks budget and reserves estimated tokens so concurrent
+-- requests cannot all pass the gate. Exact token counting happens in
+-- ai-service; settlement replaces the reservation with real usage.
 -- KEYS[1] apikey:{sha256(api_key)}
 -- ARGV[1] current epoch minute
+-- ARGV[2] estimated tokens for this request (reservation)
 -- Returns {outcome, key_id, tenant_id, remaining_tokens, routing_policy, budget_policy}
 
 local key = redis.call('HMGET', KEYS[1], 'key_id', 'tenant_id', 'rpm', 'status')
@@ -34,22 +35,28 @@ if rpm > 0 then
   end
 end
 
+local estimated = tonumber(ARGV[2]) or 0
 local bud_key = 'bud:' .. tenant_id
-local bud = redis.call('HMGET', bud_key, 'tok_used', 'inr_used_micro')
+local bud = redis.call('HMGET', bud_key, 'tok_used', 'inr_used_micro', 'tok_reserved')
 local tok_used = tonumber(bud[1]) or 0
 local inr_used = tonumber(bud[2]) or 0
+local tok_reserved = tonumber(bud[3]) or 0
 local tok_limit = tonumber(team[2]) or 0
 local inr_limit = tonumber(team[3]) or 0
 
-if tok_limit > 0 and tok_used >= tok_limit then
+if tok_limit > 0 and (tok_used + tok_reserved) >= tok_limit then
   return {'budget_tokens', key_id, tenant_id, '0', '', ''}
 end
 if inr_limit > 0 and inr_used >= inr_limit then
   return {'budget_inr', key_id, tenant_id, '0', '', ''}
 end
 
+if tok_limit > 0 and estimated > 0 then
+  redis.call('HINCRBY', bud_key, 'tok_reserved', estimated)
+end
+
 local remaining_tok = 0
 if tok_limit > 0 then
-  remaining_tok = tok_limit - tok_used
+  remaining_tok = tok_limit - tok_used - tok_reserved - estimated
 end
 return {'ok', key_id, tenant_id, tostring(remaining_tok), routing_policy, budget_policy}

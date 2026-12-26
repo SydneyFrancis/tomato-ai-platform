@@ -70,11 +70,11 @@ func HashKey(apiKey string) string {
 }
 
 // Admit checks the key, the rpm limit and the team budget gate.
-// Returns the remaining token budget so ai-service can do exact token
-// counting and cap output tokens.
-func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time) (Decision, error) {
+// It atomically reserves estimatedTokens so concurrent requests
+// cannot all slip past the budget gate.
+func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time, estimatedTokens int64) (Decision, error) {
 	reply, err := admitScript.Run(ctx, l.rdb, []string{apiKeyPrefix + HashKey(apiKey)},
-		now.Unix()/secondsPerSlot).StringSlice()
+		now.Unix()/secondsPerSlot, estimatedTokens).StringSlice()
 	if err != nil {
 		return Decision{}, fmt.Errorf("admit: %w", err)
 	}
@@ -108,12 +108,13 @@ type Usage struct {
 	Model            string
 	PromptTokens     int64
 	CompletionTokens int64
+	EstimatedTokens  int64
 }
 
 // Settle adds real usage to the team's budget and to the ledger stream.
 func (l *Limits) Settle(ctx context.Context, u Usage) error {
 	err := settleScript.Run(ctx, l.rdb, []string{budgetPrefix + strconv.FormatInt(u.TenantID, 10)},
-		u.Model, u.PromptTokens, u.CompletionTokens, u.TenantID, u.RequestID, u.KeyID, usageStreamLen).Err()
+		u.Model, u.PromptTokens, u.CompletionTokens, u.TenantID, u.RequestID, u.KeyID, usageStreamLen, u.EstimatedTokens).Err()
 	if err != nil {
 		return fmt.Errorf("settle: %w", err)
 	}

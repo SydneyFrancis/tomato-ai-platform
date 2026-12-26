@@ -49,7 +49,7 @@ func newLimits(t *testing.T, key, team map[string]any) (*Limits, *redis.Client) 
 
 func admit(t *testing.T, l *Limits, key string, now time.Time) Decision {
 	t.Helper()
-	d, err := l.Admit(context.Background(), key, now)
+	d, err := l.Admit(context.Background(), key, now, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

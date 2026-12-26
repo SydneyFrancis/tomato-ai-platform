@@ -19,6 +19,7 @@ type ChatRequest struct {
 	Model            string
 	Stream           bool
 	ClientWantsUsage bool
+	EstimatedTokens  int64
 }
 
 // Parse validates the body structure: model and messages are required.
@@ -49,6 +50,7 @@ func Parse(body []byte) (*ChatRequest, error) {
 		}
 		req.ClientWantsUsage = opts.IncludeUsage
 	}
+	req.EstimatedTokens = int64((len(body)+3)/4) + int64(len(messages))*4
 	return req, nil
 }
 
