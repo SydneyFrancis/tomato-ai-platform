@@ -5,7 +5,7 @@
 1. **Separation of concerns**: The gateway handles only access control (auth, throttle, budget). All AI work (guardrails, cache, routing, provider calls) lives in ai-service. Admin and observability live in platform.
 2. **Multi-tenancy**: One deployment serves all 40 teams. The tenant is the team, identified by a numeric ID. Each team has isolated rate limits (per key) and budgets (per team).
 3. **No-reservation budget model**: The gateway admits a request if `tok_used < tok_limit` (a simple gate). Exact token counting happens in ai-service using tiktoken. Settlement (adding real usage) is async after the response completes.
-4. **Provider-agnostic routing**: Model name determines provider (gpt-* -> OpenAI, gemini-* -> Gemini). Circuit breaker per provider, automatic fallback on failure.
+4. **Provider-agnostic routing**: Model name determines provider (gpt-* -> OpenAI, gemini-* -> Gemini, qwen/* -> Groq, qwen2.5-llamacpp -> llama.cpp, qwen2.5:* -> Ollama). Circuit breaker per provider, automatic fallback on failure. A/B experiments split traffic by variant assignment.
 5. **Three-store architecture**: PostgreSQL primary for relational data and semantic cache vectors via pgvector (source of truth), PostgreSQL read replica for the MCP service's read-only queries, Redis for hot-path operations (rate limits, budgets, traces).
 6. **Contracts before code**: Services are polyglot, so `contracts/` (JSON Schema / OpenAPI) is the inter-service source of truth.
 
@@ -62,12 +62,12 @@
 │  8. Emit trace event                                     │
 └─────────────────────────────────────────────────────────┘
                       │
-         ┌────────────┼────────────┐
-         ▼            ▼            ▼
-    ┌─────────┐ ┌──────────┐ ┌─────────┐
-    │ OpenAI  │ │  Gemini  │ │  Mock   │
-    │   API   │ │   API    │ │Provider │
-    └─────────┘ └──────────┘ └─────────┘
+         ┌──────────┼──────────┼──────────┼──────────┼──────────┐
+         ▼          ▼          ▼          ▼          ▼          ▼
+    ┌─────────┐ ┌────────┐ ┌──────┐ ┌────────┐ ┌────────┐ ┌──────┐
+    │ OpenAI  │ │ Gemini │ │ Groq │ │llama.cpp│ │ Ollama │ │ Mock │
+    │   API   │ │  API   │ │  API │ │(local)  │ │(local) │ │      │
+    └─────────┘ └────────┘ └──────┘ └────────┘ └────────┘ └──────┘
 ```
 
 ## Data Architecture
@@ -175,6 +175,10 @@ Regex-based detection, runs before cache lookup:
 | PAN (ABCDE1234F) | Redact -> `[PAN]` |
 | SSN (123-45-6789) | Redact -> `[SSN]` |
 | Credit card (16 digits) | Redact -> `[CREDIT_CARD]` |
+| Hindi/Devanagari phone numbers | Redact -> `[REDACTED]` |
+| Hindi Aadhaar patterns | Redact -> `[REDACTED]` |
+| Hindi names (common patterns) | Redact -> `[REDACTED]` |
+| Hindi addresses | Redact -> `[REDACTED]` |
 
 ### Semantic Cache (pgvector)
 
@@ -211,16 +215,19 @@ HALF_OPEN: one probe request allowed
 
 ```
 Model name resolution:
-  gpt-*       -> openai
-  gemini-*    -> gemini
-  mock        -> mock
-  auto        -> routes by team policy (default: gpt-4o-mini)
+  gpt-*              -> openai
+  gemini-*           -> gemini
+  qwen/*, allam-*    -> groq
+  qwen2.5-llamacpp   -> llamacpp (self-hosted)
+  qwen2.5:*          -> ollama (self-hosted)
+  mock               -> mock
+  auto               -> routes by team policy
 
 Routing policies:
   default   -> model name determines provider
-  cheapest  -> Gemini first, then OpenAI
-  fastest   -> Gemini first, then OpenAI
-  quality   -> OpenAI first, then Gemini
+  cheapest  -> llamacpp, ollama, groq, gemini, openai
+  fastest   -> groq, gemini, openai, ollama, llamacpp
+  quality   -> openai, gemini, groq, ollama, llamacpp
 
 Chaos header: X-Tomato-Chaos: fail-provider=mock
   -> skip mock provider, try others
@@ -314,7 +321,7 @@ People sign in to the portal; applications use API keys. The two never mix: a se
 docker compose up -d --build
 ```
 
-Ten containers: redis, postgres, postgres-replica, migrate, mock-provider, ai-service, platform, gateway, mcp-service, admin-ui. Services communicate over Docker network. Ports bound to 127.0.0.1 for host debugging.
+Twelve containers: redis, postgres, postgres-replica, migrate, mock-provider, ollama, llamacpp, ai-service, platform, gateway, mcp-service, admin-ui. Services communicate over Docker network. Ports bound to 127.0.0.1 for host debugging.
 
 ### Production
 
@@ -333,6 +340,29 @@ Routing:
   /api/*  /auth/*  -> platform:8001
   /                -> admin-ui static (SPA)
 ```
+
+## Async Trace Pipeline
+
+The trace pipeline never blocks the request path:
+
+```
+Request handler (completions.py)
+  └── emit_bg() -> Redis XADD trace.events:{tenant_id} (fire-and-forget)
+
+Background consumer (trace.py, started in ai-service lifespan)
+  └── XREADGROUP group=trace-persist, consumer=ai-service
+      ├── SCAN for all trace.events:* streams
+      ├── Create consumer groups if missing
+      ├── Read pending events (batch size 50, block 2s)
+      ├── INSERT INTO request_traces (Postgres)
+      └── XACK each processed event
+```
+
+The request path writes only to Redis Streams. A background asyncio task in ai-service reads from those streams and persists to Postgres. If the consumer falls behind, events accumulate in Redis (bounded by MAXLEN~) and are caught up on the next read cycle.
+
+## A/B Routing
+
+Experiments are stored in the `experiments` table with traffic percentage and variant configurations. Variant assignment uses `MD5(request_id) mod 100` for deterministic, reproducible splits. The MCP `get_experiment_metrics` tool reports per-variant request count, error rate, latency percentiles, and token usage.
 
 ## Data Flow Summary
 

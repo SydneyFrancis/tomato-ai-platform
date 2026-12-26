@@ -27,6 +27,52 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
 
 ---
 
+## Live Deployment
+
+| Service | URL |
+|---------|-----|
+| **Gateway** (chat completions) | `http://129.203.53.124/v1/chat/completions` |
+| **Admin Portal** | `http://129.203.53.124/` |
+| **MCP Service** | `http://129.203.53.124/mcp` |
+| **Health Check** | `http://129.203.53.124/healthz` |
+
+### Test Logins
+
+| Credential | Value |
+|------------|-------|
+| **Admin portal** | `demo@tomato.example` / `xzZJMUoljNoYphDL3rfB` |
+| **Demo API key** (tenant 1) | `sk-1-0b38591e3b6afb03cdb7379f3520896f` |
+| **QA API key** (tenant 2) | `sk-2-5a43cfbef2f203a08f6dfa0f064f113a` |
+
+### Quick test
+
+```bash
+# Non-streaming
+curl http://129.203.53.124/v1/chat/completions \
+  -H "Authorization: Bearer sk-1-0b38591e3b6afb03cdb7379f3520896f" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen2.5:0.5b","messages":[{"role":"user","content":"Hello"}],"max_tokens":10}'
+
+# Streaming
+curl http://129.203.53.124/v1/chat/completions \
+  -H "Authorization: Bearer sk-1-0b38591e3b6afb03cdb7379f3520896f" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen2.5:0.5b","messages":[{"role":"user","content":"Count to 3"}],"stream":true,"max_tokens":30}'
+```
+
+### LLM Providers (6 configured, 3 live with real output)
+
+| Provider | Type | Models | Status |
+|----------|------|--------|--------|
+| **Ollama** | Self-hosted | qwen2.5:0.5b, qwen2.5:3b | Live |
+| **llama.cpp** | Self-hosted | qwen2.5-llamacpp | Live |
+| **Groq** | Cloud (free tier) | qwen/qwen3.8-27b | Live |
+| **Gemini** | Cloud (free tier) | gemini-1.5-flash, gemini-1.5-pro | Configured |
+| **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | Configured |
+| **Mock** | Built-in | mock | Live |
+
+---
+
 ## Architecture
 
 ```
@@ -59,10 +105,10 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
             └──────────┬──────────────┬──────────────┬────────────────────┘
                        │              │              │
                        ▼              ▼              ▼
-                  ┌─────────┐   ┌──────────┐   ┌──────────┐
-                  │ OpenAI  │   │  Gemini  │   │   Mock   │
-                  │   API   │   │   API    │   │ Provider │
-                  └─────────┘   └──────────┘   └──────────┘
+              ┌─────────┐ ┌──────────┐ ┌──────┐ ┌────────┐ ┌──────────┐ ┌──────┐
+              │ OpenAI  │ │  Gemini  │ │ Groq │ │llama.cpp│ │  Ollama  │ │ Mock │
+              │   API   │ │   API    │ │  API │ │(local)  │ │ (local)  │ │      │
+              └─────────┘ └──────────┘ └──────┘ └────────┘ └──────────┘ └──────┘
 
    ┌──────────────────────────────┐    ┌────────────────────────────┐
    │      PLATFORM (Python :8001) │    │     ADMIN UI (React :3000) │
@@ -92,10 +138,10 @@ Built for [India AI Open Round 2 -- Scale track](https://indiaaiopen.acciojob.co
 | Service | Language | Port | Responsibility |
 |---------|----------|------|----------------|
 | **Gateway** | Go | 8080 | API key auth, per-key RPM rate limiting, per-team budget admission, SSE relay, async budget settlement, trace emission |
-| **AI Service** | Python 3.12 | 8000 | PII redaction, topic guardrails, semantic cache (per-tenant, pgvector), multi-provider routing with circuit breaker, health checks, and fallback, JSON schema validation, OpenTelemetry export |
+| **AI Service** | Python 3.12 | 8000 | PII redaction (incl. Hindi), topic guardrails, semantic cache (per-tenant, pgvector), multi-provider routing with circuit breaker, health checks, fallback, A/B experiments, JSON schema validation, async trace consumer (Redis Streams to Postgres) |
 | **Platform** | Python 3.12 | 8001 | JWT session auth, RBAC, team/key/user CRUD, budget management, prompt versioning, eval runner, dashboard analytics, refund agent, cost anomaly detection, audit log |
 | **Admin UI** | React 18 / TS | 3000 | SPA dashboard: real-time metrics (p50/p95/p99 latency, error rate, by-team/provider/model breakdowns), team management, prompt editor, eval harness, prompt playground |
-| **MCP Service** | Python 3.12 | 8002 | Model Context Protocol server with 6 tools (sql_query, get_traces, get_analytics, get_eval_results, get_team_stats, get_schema), SQL guardrails, read-only DB access |
+| **MCP Service** | Python 3.12 | 8002 | Model Context Protocol server with 7 tools (sql_query, list_tables, get_traces, get_analytics, get_eval_results, get_team_stats, get_experiment_metrics), SQL guardrails, read-only DB access |
 
 ### Data Stores
 
@@ -144,7 +190,7 @@ The mock provider works without any API keys.
 docker compose up -d --build
 ```
 
-This starts ten containers: Redis, PostgreSQL (with pgvector), PostgreSQL read replica, schema migration, mock-provider, ai-service, platform, gateway, mcp-service, and admin-ui.
+This starts twelve containers: Redis, PostgreSQL (with pgvector), PostgreSQL read replica, schema migration, mock-provider, Ollama, llama.cpp, ai-service, platform, gateway, mcp-service, and admin-ui.
 
 ### 3. Verify
 
@@ -198,6 +244,8 @@ All configuration is via environment variables. See [`.env.example`](.env.exampl
 | `AI_DB_PASSWORD` | Yes | AI service DB login password |
 | `OPENAI_API_KEY` | No | OpenAI API key (for `gpt-*` models) |
 | `GEMINI_API_KEY` | No | Google Gemini API key (for `gemini-*` models) |
+| `GROQ_API_KEY` | No | Groq API key (for Groq-hosted models) |
+| `PORTAL_ORIGIN` | No | Public URL of the admin portal for CORS (default: `http://localhost:3000`) |
 | `TOMATO_TEST_HOOKS` | No | Set to `1` to enable `/api/eval/team` and `/api/eval/providers` |
 | `GATEWAY_PORT` | No | Gateway listen port (default: `8080`) |
 | `LOG_LEVEL` | No | Log verbosity: `debug`, `info`, `warn`, `error` (default: `info`) |
@@ -221,10 +269,13 @@ OpenAI-compatible endpoint. Supports `stream: true`, tool/function calling, and 
 |---------------|----------|-------|
 | `gpt-*` | OpenAI | gpt-4o, gpt-4o-mini, etc. |
 | `gemini-*` | Gemini | gemini-1.5-pro, gemini-1.5-flash, etc. |
+| `qwen/qwen3*`, `allam-*`, `openai/gpt-oss*` | Groq | Cloud-hosted, free tier |
+| `qwen2.5-llamacpp` | llama.cpp | Self-hosted, runs in Docker |
+| `qwen2.5:0.5b`, `qwen2.5:3b` | Ollama | Self-hosted, runs in Docker |
 | `mock` | Mock provider | Deterministic responses, no API key needed |
-| `auto` | Team policy | Routes by team's configured policy (default: `gpt-4o-mini`) |
+| `auto` | Team policy | Routes by team's configured policy |
 
-**Routing policies** (set per team): `default`, `cheapest` (Gemini first), `fastest` (Gemini first), `quality` (OpenAI first).
+**Routing policies** (set per team): `default`, `cheapest` (self-hosted first), `fastest` (Groq first), `quality` (OpenAI first).
 
 **Error codes:**
 
@@ -326,7 +377,7 @@ Speaks [Model Context Protocol](https://modelcontextprotocol.io/) (JSON-RPC). An
 | `get_analytics` | Aggregated analytics: p50/p95 latency, error rates, spend by team/provider/model |
 | `get_eval_results` | Retrieve eval run results and comparisons |
 | `get_team_stats` | Per-team usage statistics (requests, tokens, spend) |
-| `get_schema` | Database schema introspection |
+| `get_experiment_metrics` | A/B experiment metrics: per-variant request count, error rate, latency, tokens |
 
 The MCP service connects exclusively to the **read replica** (port 15433) for SQL queries and to Redis for trace stream reads. It never writes to any data store.
 
@@ -377,7 +428,7 @@ Each team is a **tenant** with an auto-assigned numeric ID. Users hold roles per
 ### Unit tests
 
 ```bash
-# AI service (48 tests: cache, routing, circuit breaker, guardrails, JSON validation, schemas)
+# AI service (50 tests: cache, routing, circuit breaker, guardrails, JSON validation, schemas)
 cd tests/ai-service && python -m pytest -v
 
 # Platform service (68 tests: auth, RBAC, teams, keys, budgets, prompts, evals, access control)
@@ -505,7 +556,7 @@ tomato-ai-platform/
 │   ├── admin-ui-nginx.conf       # Static file serving
 │   └── setup-server.sh           # Server provisioning script
 │
-├── docker-compose.yml            # Local development stack (10 containers)
+├── docker-compose.yml            # Local development stack (12 containers)
 ├── .env.example                  # Environment variable template
 └── ARCHITECTURE.md               # Detailed architecture documentation
 ```
@@ -599,13 +650,15 @@ One deployment serves all teams. The tenant is the team, identified by a numeric
 | **M2** | Routing policies + fallback | Policy-based routing (cheapest/fastest/quality), circuit breaker per provider (5 failures -> 30s open), automatic fallback | Done |
 | **M3** | Per-team budgets | Token + INR limits, atomic Lua admission, async settlement with real usage, budget reset | Done |
 | **M4** | Semantic cache | Trigram-hash 256-d vectors in pgvector, cosine similarity, per-tenant isolation via RLS, TTL expiry | Done |
-| **M5** | PII redaction + guardrails | Regex: email, phone (Indian +91 and intl), Aadhaar, PAN, SSN, credit card. Blocked topic detection | Done |
+| **M5** | PII redaction + guardrails | Regex: email, phone (Indian +91 and intl), Aadhaar, PAN, SSN, credit card, Hindi PII (Devanagari phone, Aadhaar, names, addresses). Blocked topic detection | Done |
 | **M6** | Prompt registry + eval | Versioned prompts with template rendering, datasets, eval runner with accuracy scoring and LLM judge | Done |
 | **M7** | Traces + dashboard | Redis streams, p50/p95/p99 latency, error rate, by-team/provider/model breakdowns, timeline | Done |
 | **M8** | Refund agent | Tool-calling LLM agent (4 tools: lookup_team, search_failed_requests, issue_refund, list_refund_history), runs through gateway, plus background auto-scanner | Done |
 | **G1** | Admin UI | React SPA with dashboard, teams, users, pricing, prompts, evals pages | Done |
 | **G2** | Load test (p95 < 50ms) | 50 concurrent requests: p95 = 2.8ms gateway overhead | Done |
-| **Bonus** | MCP server | Model Context Protocol server with 6 tools over the platform data, backed by read replica with SQL guardrails | Done |
+| **Bonus** | MCP server | Model Context Protocol server with 7 tools over the platform data, backed by read replica with SQL guardrails | Done |
+| **Bonus** | A/B routing | Experiment-based variant assignment (MD5 hash mod 100), per-variant metrics via MCP `get_experiment_metrics` | Done |
+| **Bonus** | Hindi PII | Devanagari phone numbers, Aadhaar, Hindi names and addresses detected and redacted | Done |
 | **Bonus** | Agentic loop tracing | `X-Tomato-Trace-Id` header correlates all calls in an agent loop across Redis Streams and Postgres | Done |
 | **Bonus** | OpenTelemetry export | Opt-in OTLP gRPC span export for every LLM call (request_id, provider, model, latency, tokens) | Done |
 | **Bonus** | Cost anomaly detection | Per-team hourly spend tracking in Redis sorted sets, 2.5x spike alerts via email | Done |
