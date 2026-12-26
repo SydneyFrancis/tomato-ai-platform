@@ -175,7 +175,7 @@ def _agent(replies, store=None, refunds=None):
     asked = []
 
     def gateway(request):
-        asked.append(json.loads(request.content))
+        asked.append({"trace_id": request.headers["X-Tomato-Trace-Id"], **json.loads(request.content)})
         return httpx.Response(200, json=replies.pop(0) if len(replies) > 1 else replies[0])
 
     agent = RefundResolutionAgent(store or AsyncMock(), refunds or AsyncMock(), "http://gw", "sk", "m")
@@ -215,6 +215,8 @@ def test_agent_cannot_refund_for_a_member_and_stops_asking():
         assert result["tool_calls"][0]["result"] == {"error": "only an admin may issue refunds"}
         refunds.manual_refund.assert_not_called()
         assert len(asked) == MAX_TOOL_ROUNDS + 1
+        assert {call["trace_id"] for call in asked} == {result["trace_id"]}  # one question, one trace
+        assert (await agent.chat("refund", 1, may_refund=False))["trace_id"] != result["trace_id"]
     run(scenario())
 
 

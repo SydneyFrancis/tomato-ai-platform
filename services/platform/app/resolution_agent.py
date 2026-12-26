@@ -12,6 +12,7 @@ agent's LLM calls go through the full gateway pipeline.
 from __future__ import annotations
 
 import json
+import secrets
 from typing import Any
 
 import httpx
@@ -33,6 +34,9 @@ SYSTEM_PROMPT = (
 
 MAX_TOOL_ROUNDS = 6
 REQUEST_TIMEOUT_SECONDS = 60
+# One value for all model calls of a question, so its traces can be found together.
+TRACE_HEADER = "X-Tomato-Trace-Id"
+
 
 class RefundResolutionAgent:
     def __init__(self, store: Store, refunds: RefundAgent, gateway_url: str, api_key: str, model: str):
@@ -53,9 +57,10 @@ class RefundResolutionAgent:
             {"role": "user", "content": f"[Context: operating on team {tenant_id}]\n\n{user_message}"},
         ]
         tool_calls_log: list[dict] = []
+        trace_id = f"agent-{secrets.token_hex(8)}"
 
         for _ in range(MAX_TOOL_ROUNDS):
-            message, usage = await self._call_llm(messages)
+            message, usage = await self._call_llm(messages, trace_id)
             messages.append(message)
             if not message.get("tool_calls"):
                 break
@@ -71,14 +76,15 @@ class RefundResolutionAgent:
                     "role": "tool", "tool_call_id": call["id"], "content": json.dumps(result, default=str),
                 })
         else:
-            message, usage = await self._call_llm(messages)
+            message, usage = await self._call_llm(messages, trace_id)
 
-        return {"response": message.get("content", ""), "tool_calls": tool_calls_log, "usage": usage}
+        return {"response": message.get("content", ""), "tool_calls": tool_calls_log, "usage": usage, "trace_id": trace_id}
 
-    async def _call_llm(self, messages: list[dict]) -> tuple[dict, dict | None]:
+    async def _call_llm(self, messages: list[dict], trace_id: str) -> tuple[dict, dict | None]:
         """The assistant's message and the token usage."""
         resp = await self._client.post(
             "/v1/chat/completions", json={"model": self._model, "messages": messages, "tools": TOOLS},
+            headers={TRACE_HEADER: trace_id},
         )
         resp.raise_for_status()
         data = resp.json()

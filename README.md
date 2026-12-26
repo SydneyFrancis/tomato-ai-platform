@@ -59,6 +59,22 @@ curl http://129.203.53.124/v1/chat/completions \
   -d '{"model":"qwen2.5:0.5b","messages":[{"role":"user","content":"Count to 3"}],"stream":true,"max_tokens":30}'
 ```
 
+### Run the reference agent
+
+The refund agent looks up orders with its tools and explains what the refund policy says. Every model call goes through
+the gateway, so it is limited, charged and traced like any other. Sign in with the demo account above, then ask:
+
+```bash
+curl -s -c cookies.txt http://129.203.53.124/api/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"<demo email>","password":"<demo password>"}'
+
+curl -s -b cookies.txt http://129.203.53.124/api/agent/chat -H "Content-Type: application/json" \
+  -d '{"tenant_id":1,"message":"Does order ORD-1003 qualify for a refund?"}'
+```
+
+The answer lists the tools it used and a `trace_id` that all its model calls share. Orders `ORD-1001` to `ORD-1008`
+exist. The demo account can ask, but only an admin can have the agent issue a refund.
+
 ### LLM Providers
 
 Status is what answered on the live server on 26 Dec 2026, one request per model name.
@@ -386,7 +402,7 @@ Session-based (JWT cookie from `POST /api/auth/login`). Every route and the acce
 | POST | `/api/refunds/{id}` | Manual refund |
 | GET | `/api/refunds` | Refund log |
 | GET | `/api/refunds/{id}` | Refund log of one team |
-| POST | `/api/agent/chat` | Refund agent: `{"message", "tenant_id"}`. Needs write access to the team; only admins can have it issue refunds |
+| POST | `/api/agent/chat` | Refund agent: `{"message", "tenant_id"}`. Needs write access to the team; only admins can have it issue refunds. All its model calls share the `trace_id` in the answer |
 | GET | `/api/audit` | Audit log |
 | POST | `/api/playground/completions` | Chat completions for the playground, as the session's team |
 
