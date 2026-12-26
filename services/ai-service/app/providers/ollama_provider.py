@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, AsyncIterator
 
+from ..config import OLLAMA_MODELS
 from .openai_provider import OpenAIProvider
 
 
@@ -16,7 +17,11 @@ class OllamaProvider(OpenAIProvider):
 
     def _map(self, body: dict[str, Any]) -> dict[str, Any]:
         body = dict(body)
-        body["model"] = self._default_model
+        model = body.get("model", "")
+        if any(model.lower().startswith(m) for m in OLLAMA_MODELS):
+            pass
+        else:
+            body["model"] = self._default_model
         body.pop("stream_options", None)
         return body
 
