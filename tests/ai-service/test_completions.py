@@ -86,9 +86,9 @@ async def test_429_is_retried_once_then_falls_back(platform):
 async def test_fallback_gets_a_model_it_serves(platform):
     platform.providers(openai=Upstream(ERROR), gemini=Upstream(), llamacpp=Upstream())
     await platform.ask(model="gpt-4o")
-    assert platform.upstreams["gemini"].requests[0]["model"] == "gemini-2.0-flash"
-    await platform.ask("x", model="gemini-1.5-pro")
-    assert platform.upstreams["gemini"].requests[1]["model"] == "gemini-1.5-pro"
+    assert platform.upstreams["gemini"].requests[0]["model"] == "gemini-flash-lite-latest"
+    await platform.ask("x", model="gemini-3.5-flash-lite")
+    assert platform.upstreams["gemini"].requests[1]["model"] == "gemini-3.5-flash-lite"
 
 
 async def test_stream_that_breaks_midway(platform):
@@ -178,7 +178,7 @@ async def test_budget(platform):
 
 async def test_experiment_picks_model_and_policy(platform):
     from types import SimpleNamespace
-    change = {"model": "gemini-1.5-pro", "routing_policy": "fastest"}
+    change = {"model": "gemini-3.5-flash-lite", "routing_policy": "fastest"}
     platform.db.experiment = SimpleNamespace(experiment_id="e1", traffic_pct=100, variant_a=change, variant_b=None)
     await platform.ask()
     platform.db.experiment.traffic_pct = 0
@@ -186,7 +186,7 @@ async def test_experiment_picks_model_and_policy(platform):
     a, b = await platform.traces()
     assert (a["experiment_id"], a["variant"], a["policy"]) == ("e1", "A", "fastest")
     assert (b["variant"], b["policy"]) == ("B", "default")
-    assert platform.upstreams["mock"].requests[0]["model"] == "gemini-1.5-pro"
+    assert platform.upstreams["mock"].requests[0]["model"] == "gemini-3.5-flash-lite"
 
 
 @pytest.mark.parametrize("trouble", ["down", "hangs"])

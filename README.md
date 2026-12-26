@@ -67,9 +67,9 @@ Status is what answered on the live server on 26 Dec 2026, one request per model
 |----------|------|--------|--------|
 | **Ollama** | Self-hosted | qwen2.5:0.5b, qwen2.5:3b | Live |
 | **llama.cpp** | Self-hosted | qwen2.5-llamacpp | Live |
-| **Groq** | Cloud (free tier) | qwen/qwen3.8-27b | Adapter present; request answered by llama.cpp instead |
-| **Gemini** | Cloud (free tier) | gemini-1.5-flash, gemini-1.5-pro, gemini-2.0-flash | Adapter present; request answered by llama.cpp instead |
-| **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | Adapter present; request answered by llama.cpp instead |
+| **Groq** | Cloud (free tier) | qwen/qwen3.8-27b | Live |
+| **Gemini** | Cloud (free tier) | gemini-flash-lite-latest, gemini-flash-latest, gemini-3.5-flash-lite | Live |
+| **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | No valid key on the server: the next provider answers |
 | **Mock** | Built-in | any | Last fallback; the model name `mock` is answered by Ollama |
 
 ---
@@ -287,13 +287,14 @@ OpenAI-compatible endpoint. Supports `stream: true` and tool/function calling. P
 | Model pattern | Provider | Notes |
 |---------------|----------|-------|
 | `gpt-4*`, `gpt-3.5-turbo*` | OpenAI | gpt-4o, gpt-4o-mini, etc. |
-| `gemini-1.5-*`, `gemini-2.0-flash*`, `gemini-pro*` | Gemini | Through its OpenAI-compatible endpoint, like every provider |
+| `gemini-*` | Gemini | Through its OpenAI-compatible endpoint, like every provider |
+| `qwen2.5-llamacpp` | llama.cpp | Self-hosted, runs in Docker |
 | `qwen/qwen3*`, `allam-2*`, `openai/gpt-oss*` | Groq | Cloud-hosted, free tier |
-| `qwen2*`, `llama3*`, `phi3*`, `phi4*`, `tinyllama*`, `smollm2*` | Ollama | Self-hosted, runs in Docker. Also matches `qwen2.5-llamacpp`, which then falls back to llama.cpp |
+| Other `qwen2*`, `llama3*`, `phi3*`, `phi4*`, `tinyllama*`, `smollm2*` | Ollama | Self-hosted, runs in Docker |
 | `auto` | OpenAI | Becomes `gpt-4o-mini`; a team policy other than `default` then picks the provider order |
 | Anything else, including `mock` | `DEFAULT_PROVIDER` | Ollama unless changed. Ollama answers unknown names with `qwen2.5:0.5b` |
 
-A provider that is used as a fallback gets a model name it serves. llama.cpp and the mock provider have no name rule. They are reached through a policy, as a fallback, or by setting `DEFAULT_PROVIDER`.
+A provider that is used as a fallback gets a model name it serves. The mock provider has no name rule. It is reached as the last fallback, with a policy, or by setting `DEFAULT_PROVIDER`.
 
 **Routing policies** (set per team): `default`, `cheapest` (self-hosted first), `fastest` (Groq first), `quality` (OpenAI first). With any policy except `default`, the policy order decides the provider even when the model name is known.
 
@@ -492,13 +493,13 @@ Time a request spends in the gateway itself, 50 requests at once:
 
 | Where | Request | p50 | p95 |
 |-------|---------|-----|-----|
-| Server, 1 OCPU / 8 GB, all services on it (earlier version) | JSON | 2.1-2.5 ms | 32-68 ms |
-| Server, 1 OCPU / 8 GB, all services on it (earlier version) | Streaming | 1.6-2.8 ms | 21-75 ms |
+| Live server, 1 OCPU (2 threads) / 8 GB, all services on it | JSON | 2.9-5.4 ms | 7.8-19.2 ms |
+| Live server, 1 OCPU (2 threads) / 8 GB, all services on it | Streaming | 2.4-3.2 ms | 6.4-14.1 ms |
 | Laptop, Docker with 4 CPUs, mock provider | JSON | 0.3-0.5 ms | 1.5-5.0 ms |
 | Laptop, Docker with 4 CPUs, mock provider | Streaming | 0.1-0.3 ms | 0.3-1.1 ms |
 
-On one CPU the p95 depends on how the system schedules 50 connections next to all other services, and it was above the
-50 ms goal in some runs. With 200 requests at once on the laptop, the whole answer took p50 0.2 s and p95 0.3-0.4 s at
+The live numbers are the range of three rounds each on 26 Dec 2026, called over the internet with a cached answer, so
+the small model on the same server does not take the CPU. With 200 requests at once on the laptop, the whole answer took p50 0.2 s and p95 0.3-0.4 s at
 about 500 requests per second.
 
 ---

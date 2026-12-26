@@ -19,7 +19,7 @@ def names(platform, *args, **kwargs):
 async def test_order_of_providers(platform):
     platform.providers(**{name: Upstream() for name in ALL})
     assert platform.router.resolve_model("auto") == platform.router.resolve_model("") == "gpt-4o-mini"
-    for model, first in {"gpt-4o": "openai", "gemini-1.5-flash": "gemini", "qwen/qwen3.8-27b": "groq", "Qwen2.5:3b": "ollama", "unknown": "openai"}.items():
+    for model, first in {"gpt-4o": "openai", "gemini-flash-latest": "gemini", "qwen2.5-llamacpp": "llamacpp", "qwen/qwen3.8-27b": "groq", "Qwen2.5:3b": "ollama", "unknown": "openai"}.items():
         assert names(platform, model)[0] == first and len(names(platform, model)) == len(ALL)
     assert names(platform, "gpt-4o", policy="cheapest")[:2] == ["llamacpp", "ollama"]
     assert names(platform, "gpt-4o", policy="fastest")[0] == "groq"

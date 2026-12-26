@@ -10,15 +10,16 @@ PROVIDER_MOCK = "mock"
 # Prefixes of the model names each provider serves.
 MODEL_PREFIXES = {
     PROVIDER_OPENAI: ("gpt-4", "gpt-3.5-turbo"),
-    PROVIDER_GEMINI: ("gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-pro"),
+    PROVIDER_GEMINI: ("gemini-",),
     PROVIDER_GROQ: ("qwen/qwen3", "allam-2", "openai/gpt-oss"),
+    PROVIDER_LLAMACPP: ("qwen2.5-llamacpp",),  # before the shorter qwen2 of Ollama
     PROVIDER_OLLAMA: ("qwen2", "llama3", "phi3", "phi4", "tinyllama", "smollm2"),
 }
 DEFAULT_MODEL = "gpt-4o-mini"
 # What a cloud provider is asked for when it does not serve the requested model.
 FALLBACK_MODELS = {
     PROVIDER_OPENAI: DEFAULT_MODEL,
-    PROVIDER_GEMINI: "gemini-2.0-flash",
+    PROVIDER_GEMINI: "gemini-flash-lite-latest",
     PROVIDER_GROQ: "qwen/qwen3.8-27b",
 }
 
