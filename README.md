@@ -479,7 +479,7 @@ sleep 5 && docker exec tomato-test-db sh /db/migrate.sh
 | platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 153 | 94% |
 | mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 12 | 90% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |
-| Gateway | `TEST_REDIS_URL=redis://host:port/15 go test -race ./...` | Redis; **flushes that database** | 44 | 72% |
+| Gateway | `TEST_REDIS_URL=redis://host:port/15 go test -race ./...` | Redis; **empties that database and number 14** | 46 | 87% |
 | Mock provider | `go test ./...` | nothing | 13 | 68% |
 | End to end | `python -m pytest tests/e2e_test.py` | the running stack with `TOMATO_TEST_HOOKS=1` | 27 | every public API, 50 parallel requests |
 
