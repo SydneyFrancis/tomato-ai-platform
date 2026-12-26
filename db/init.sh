@@ -21,5 +21,9 @@ ALTER ROLE tomato_readonly PASSWORD :'readonly_password';
 ALTER ROLE replicator PASSWORD :'replicator_password';
 SQL
 
-run --single-transaction -f schema.sql
-echo "schema applied"
+if run -c "SELECT 1 FROM pg_tables WHERE tablename='tenants' AND schemaname='public'" | grep -q 1; then
+  echo "schema already applied, skipping"
+else
+  run --single-transaction -f schema.sql
+  echo "schema applied"
+fi
