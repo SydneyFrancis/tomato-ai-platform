@@ -257,7 +257,7 @@ services:
 
   jaeger:
     logging: *logging
-    image: jaegertracing/all-in-one:1.62
+    image: jaegertracing/all-in-one:latest
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
       QUERY_BASE_PATH: /jaeger
