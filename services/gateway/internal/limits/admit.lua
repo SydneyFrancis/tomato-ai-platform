@@ -41,22 +41,22 @@ local bud = redis.call('HMGET', bud_key, 'tok_used', 'inr_used_micro', 'tok_rese
 local tok_used = tonumber(bud[1]) or 0
 local inr_used = tonumber(bud[2]) or 0
 local tok_reserved = tonumber(bud[3]) or 0
-local tok_limit = tonumber(team[2]) or 0
-local inr_limit = tonumber(team[3]) or 0
+local tok_limit = tonumber(team[2]) or -1
+local inr_limit = tonumber(team[3]) or -1
 
-if tok_limit > 0 and (tok_used + tok_reserved) >= tok_limit then
+if tok_limit >= 0 and (tok_used + tok_reserved) >= tok_limit then
   return {'budget_tokens', key_id, tenant_id, '0', '', ''}
 end
-if inr_limit > 0 and inr_used >= inr_limit then
+if inr_limit >= 0 and inr_used >= inr_limit then
   return {'budget_inr', key_id, tenant_id, '0', '', ''}
 end
 
-if tok_limit > 0 and estimated > 0 then
+if tok_limit >= 0 and estimated > 0 then
   redis.call('HINCRBY', bud_key, 'tok_reserved', estimated)
 end
 
 local remaining_tok = 0
-if tok_limit > 0 then
+if tok_limit >= 0 then
   remaining_tok = tok_limit - tok_used - tok_reserved - estimated
 end
 return {'ok', key_id, tenant_id, tostring(remaining_tok), routing_policy, budget_policy}
