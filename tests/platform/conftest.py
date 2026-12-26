@@ -63,6 +63,7 @@ def mock_store(client):
     users = AsyncMock()
     users.audit = AsyncMock()
     users.get = AsyncMock(return_value=None)
+    users.get_many = AsyncMock(return_value={})
     app.dependency_overrides[get_store] = lambda: store
     app.dependency_overrides[get_users] = lambda: users
     yield store

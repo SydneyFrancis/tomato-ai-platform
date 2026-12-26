@@ -4,51 +4,79 @@ on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 jobs:
-  go-gateway:
+  go:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [gateway, mock-provider]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
     defaults:
       run:
-        working-directory: services/gateway
+        working-directory: services/${{ matrix.service }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version-file: services/${{ matrix.service }}/go.mod
       - run: go vet ./...
-      - run: go test -v -race ./...
+      - run: go test -race -cover ./...
+        env:
+          TEST_REDIS_URL: redis://localhost:6379/15
 
-  python-ai-service:
+  python:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [ai-service, platform, mcp-service]
+    services: &databases
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: tomato_owner
+          POSTGRES_DB: tomato
+          POSTGRES_PASSWORD: localdev
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U tomato_owner -d tomato" --health-interval 2s --health-retries 30
+    env: &database-logins
+      DATABASE_ADMIN_URL: postgresql://tomato_owner:localdev@localhost/tomato
+      PLATFORM_DB_PASSWORD: localdev
+      AI_DB_PASSWORD: localdev
+      READONLY_DB_PASSWORD: localdev
+      REPLICATOR_PASSWORD: localdev
+      TEST_POSTGRES: localhost:5432
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r services/ai-service/requirements.txt pytest pytest-asyncio
-      - run: python -m pytest tests/ai-service/ -v
-        env:
-          PYTHONPATH: services/ai-service
+      - run: pip install -r services/${{ matrix.service }}/requirements.txt -r tests/requirements.txt
+      - run: sh db/migrate.sh
+      - run: python -m pytest tests/${{ matrix.service }} --cov=services/${{ matrix.service }}/app
 
-  python-platform:
+  database:
     runs-on: ubuntu-latest
+    services: *databases
+    env: *database-logins
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r services/platform/requirements.txt pytest pytest-asyncio fakeredis
-      - run: python -m pytest tests/platform/ -v --ignore=tests/platform/test_portal.py
-        env:
-          PYTHONPATH: services/platform
+      - run: pip install -r tests/requirements.txt
+      - run: sh db/migrate.sh
+      - run: python -m pytest db/tests
 
   docker-build:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        service: [gateway, ai-service, platform, admin-ui, mcp-service]
+        service: [gateway, ai-service, platform, admin-ui, mcp-service, mock-provider]
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t tomato-${{ matrix.service }}:ci services/${{ matrix.service }}

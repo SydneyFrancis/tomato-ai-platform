@@ -1,21 +1,26 @@
 """Sign-in, one-time links, roles and tenant isolation, through the real routes.
 
-These are integration tests that need a live Postgres (the Docker Compose stack).
-They are skipped when Postgres is unreachable so the unit-test suite stays green.
-Run them with:  pytest tests/test_portal.py  (with Docker stack up)
+They run on a real Postgres with the migrations applied and THEY EMPTY ITS TABLES, so they are
+skipped unless you name a throwaway one:
+
+    TEST_POSTGRES=localhost:5432 python -m pytest tests/platform
 """
 
 import asyncio
 import json
+import os
 import time
 from contextlib import asynccontextmanager
-from unittest.mock import patch
+from functools import partial
+from unittest.mock import AsyncMock, patch
 
 import asyncpg
+import httpx
 import jwt
 import pytest
 from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app import main
 from app.auth import COOKIE_NAME, JWT_AUDIENCE, JWT_ISSUER, SECURE_COOKIE_NAME
@@ -25,24 +30,16 @@ from app.database import create_engine as real_create_engine, create_session_fac
 from app.main import app
 from app.redis_keys import PLATFORM, key
 
-from .conftest import ORIGIN
+TEST_POSTGRES = os.getenv("TEST_POSTGRES", "")
+PG_DSN = f"postgresql://tomato_platform:localdev@{TEST_POSTGRES}/tomato"
+PG_OWNER_DSN = f"postgresql://tomato_owner:localdev@{TEST_POSTGRES}/tomato"
+PASSWORD = "correct horse battery"
+ADMIN = "root@x.io"
+EVAL_RUN = {"prompt_id": "greet", "dataset_id": "d", "versions": [1], "models": ["m"], "api_key": "k"}
+# Numbers of the two teams made by the admin fixture, in that order.
+SEARCH, ADS = 1, 2
 
-PG_DSN = "postgresql://tomato_platform:localdev@localhost:15432/tomato"
-PG_OWNER_DSN = "postgresql://tomato_owner:localdev@localhost:15432/tomato"
-
-
-def _pg_reachable() -> bool:
-    try:
-        loop = asyncio.new_event_loop()
-        conn = loop.run_until_complete(asyncpg.connect(PG_DSN, timeout=2))
-        loop.run_until_complete(conn.close())
-        loop.close()
-        return True
-    except Exception:
-        return False
-
-
-pytestmark = pytest.mark.skipif(not _pg_reachable(), reason="Postgres not reachable on localhost:15432")
+pytestmark = pytest.mark.skipif(not TEST_POSTGRES, reason="TEST_POSTGRES is not set")
 
 
 @pytest.fixture
@@ -53,9 +50,9 @@ def client():
     async def cleanup():
         conn = await asyncpg.connect(PG_OWNER_DSN)
         await conn.execute("""
-            TRUNCATE audit_events, eval_results, eval_runs, dataset_cases, datasets,
+            TRUNCATE usage_events, budgets, audit_events, eval_results, eval_runs, dataset_cases, datasets,
                      prompt_versions, prompts, api_keys, tenant_members, user_links,
-                     users, server_meta, tenants RESTART IDENTITY CASCADE
+                     users, server_meta, model_prices, tenants RESTART IDENTITY CASCADE
         """)
         await conn.execute("INSERT INTO tenants (tenant_id, name) VALUES (0, 'All teams')")
         await conn.close()
@@ -76,12 +73,6 @@ def client():
             c.headers["Content-Type"] = "application/json"
             yield c
 
-PASSWORD = "correct horse battery"
-ADMIN = "root@x.io"
-EVAL_RUN = {"prompt_id": "greet", "dataset_id": "d", "versions": [1], "models": ["m"], "api_key": "k"}
-# Numbers of the two teams made by the admin fixture, in that order.
-SEARCH, ADS = 1, 2
-
 
 def run(client, function, *args, **kwargs):
     """Run a coroutine on the app's own event loop."""
@@ -91,7 +82,7 @@ def run(client, function, *args, **kwargs):
 
 
 def token_of(link):
-    assert link.startswith(f"{ORIGIN}/accept#token=")
+    assert link.startswith(f"{main.settings.portal_origin}/accept#token=")
     return link.split("#token=")[1]
 
 
@@ -197,7 +188,7 @@ def test_bad_signature_and_alg_none_are_refused(admin):
 
 def test_other_sites_and_form_posts_are_refused(admin):
     assert login(_as(admin), ADMIN, headers={"Origin": "https://evil.example"}).status_code == 403
-    assert login(_as(admin), ADMIN, headers={"Origin": ORIGIN}).status_code == 200
+    assert login(_as(admin), ADMIN, headers={"Origin": main.settings.portal_origin}).status_code == 200
     form = admin.post("/api/auth/logout", content="a=b", headers={"Content-Type": "text/plain"})
     assert form.status_code == 415
 
@@ -593,9 +584,7 @@ def test_user_without_a_team_can_sign_in_but_sees_nothing(admin, join):
 
 
 def test_every_tenant_table_is_named_after_its_tenant(two_tenants, admin):
-    not_tenant_owned = ("tenants", "tenant_sequence", "apikey:", "price:", "root_user", "user:", "user_email:",
-                        "user_link:", "users", "login_fail", "budget.alerts", "budget.anomalies", "alerted:",
-                        "anomaly:", "sem_cache:shared")
+    not_tenant_owned = ("tenants", "apikey:", "price:", "login_fail", "budget.alerts", "budget.anomalies", "usage.events")
     keys = [k for k in run(admin, app.state.services.store.r.keys, "*") if not k.startswith(not_tenant_owned)]
     assert keys and all(k.split(":")[1] in (str(ADS), str(SEARCH), str(PLATFORM)) for k in keys), keys
 
@@ -605,3 +594,162 @@ def test_login_limit_per_address(admin):
         run(admin, app.state.services.store.r.delete, "login_fail_ip:testclient")
         statuses = [login(_as(admin), f"u{i}@x.io").status_code for i in range(4)]
     assert statuses == [401, 401, 401, 429]
+
+
+# --- money ---
+
+def ledger(admin, tenant):
+    async def read():
+        async with app.state.services.store.Session(PLATFORM) as session:
+            events = await session.execute(text(
+                "SELECT kind, tokens, cost_micro, reason FROM usage_events WHERE tenant_id = :t ORDER BY created_at"), {"t": tenant})
+            total = await session.execute(text("SELECT tok_used, inr_used_micro FROM budgets WHERE tenant_id = :t"), {"t": tenant})
+            return [tuple(e) for e in events], tuple(total.one())
+    return run(admin, read)
+
+
+def test_charges_refunds_and_resets_are_in_the_ledger(admin):
+    store = app.state.services.store
+    key_id = admin.post(f"/api/teams/{SEARCH}/keys", json={}).json()["key_id"]
+    charge = {"tenant_id": SEARCH, "request_id": "req_1", "key_id": key_id, "model": "m", "tokens": 100, "cost_micro": 40}
+    for _ in range(2):  # delivered twice, counted once
+        run(admin, store.r.xadd, "usage.events", charge)
+    for _ in range(50):
+        if run(admin, store.r.xinfo_groups, "usage.events")[0]["entries-read"] == 2:
+            break
+        time.sleep(0.1)
+    time.sleep(0.2)
+    assert ledger(admin, SEARCH) == ([("charge", 100, 40, "")], (100, 40))
+    assert admin.post(f"/api/refunds/{SEARCH}", json={"tokens": 30, "reason": "slow"}).status_code == 200
+    assert admin.post(f"/api/refunds/{SEARCH}", json={"tokens": -30}).status_code == 422
+    assert ledger(admin, SEARCH)[1] == (70, 40)
+
+    run(admin, store.r.delete, f"bud:{SEARCH}")  # Redis lost its data
+    run(admin, store.sync_all_to_redis)
+    assert admin.get(f"/api/teams/{SEARCH}/budget").json()["tok_used"] == 70
+
+    assert admin.post(f"/api/teams/{SEARCH}/budget/reset").status_code == 200
+    events, total = ledger(admin, SEARCH)
+    assert [e[0] for e in events] == ["charge", "refund", "reset"] and total == (0, 0)
+
+
+# --- prompts, evals, experiments, agent ---
+
+def test_prompt_versions(admin):
+    admin.post("/api/auth/switch", json={"tenant_id": SEARCH})
+    admin.post("/api/prompts", json={"prompt_id": "greet", "name": "Greeting", "template": "Hi {{name}}"})
+    changed = admin.put("/api/prompts/greet", json={"template": "Hello {{name}}"}).json()
+    assert (changed["active_version"], changed["template"]) == (2, "Hello {{name}}")
+    promoted = admin.post("/api/prompts/greet/promote", json={"version": 1}).json()
+    assert (promoted["active_version"], promoted["latest_version"], promoted["template"]) == (1, 2, "Hi {{name}}")
+    assert [p["latest_version"] for p in admin.get("/api/prompts").json()] == [2]
+    assert [v["version"] for v in admin.get("/api/prompts/greet/versions").json()] == [1, 2]
+    for version, text_ in ((None, "Hi Asha"), (2, "Hello Asha")):
+        body = {"variables": {"name": "Asha"}, "version": version}
+        assert admin.post("/api/prompts/greet/render", json=body).json()["rendered"] == text_
+    assert admin.post("/api/prompts/greet/promote", json={"version": 9}).status_code == 404
+    assert admin.put("/api/prompts/none", json={"template": "x"}).status_code == 404
+
+
+def test_eval_run_compares_versions(admin):
+    admin.post("/api/auth/switch", json={"tenant_id": SEARCH})
+    admin.post("/api/prompts", json={"prompt_id": "greet", "name": "n", "template": "Capital of {{c}}?"})
+    admin.put("/api/prompts/greet", json={"template": "Tell me: capital of {{c}}?"})
+    admin.post("/api/datasets", json={"dataset_id": "d", "name": "n", "prompt_id": "greet", "cases": [
+        {"variables": {"c": "France"}, "expected": "Paris"}, {"variables": {"c": "Spain"}, "expected": "Madrid"}]})
+
+    def gateway(request):
+        body = json.loads(request.content)
+        assert request.headers["Authorization"] == "Bearer k"
+        prompt = body["messages"][-1]["content"]
+        if prompt.endswith("Score:"):
+            return httpx.Response(200, json={"choices": [{"message": {"content": "0.5"}}]})
+        if body["model"] == "broken":
+            return httpx.Response(502)
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "Paris" if "France" in prompt else "Rome"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+        })
+
+    client = partial(httpx.AsyncClient, transport=httpx.MockTransport(gateway))
+    with patch("app.eval_runner.httpx.AsyncClient", client):
+        for judge in (None, "judge"):
+            started = admin.post("/api/eval-runs", json={**EVAL_RUN, "versions": [1, 2, 7], "models": ["m", "broken"], "judge_model": judge})
+            run_id = started.json()["run_id"]
+            for _ in range(100):
+                found = admin.get(f"/api/eval-runs/{run_id}").json()
+                if found["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert (found["status"], found["error"]) == ("completed", "")
+            assert len(found["results"]) == 10  # 2 cases x (2 versions x 2 models + 1 missing version)
+            assert sum("error" in r for r in found["results"]) == 6
+            rows = admin.get(f"/api/eval-runs/{run_id}/summary").json()["summary"]
+            assert [(r["version"], r["model"], r["cases"], r["total_tokens"]) for r in rows] == [(1, "m", 2, 24), (2, "m", 2, 24)]
+            assert rows[0]["avg_accuracy"] == 0.5
+            assert (rows[0]["avg_judge_score"] is None) == (judge is None)
+    assert [r["run_id"] for r in admin.get("/api/eval-runs").json()][0] == run_id
+
+
+def test_a_failed_eval_run_says_why(admin):
+    admin.post("/api/auth/switch", json={"tenant_id": SEARCH})
+    admin.post("/api/prompts", json={"prompt_id": "greet", "name": "n", "template": "t"})
+    admin.post("/api/datasets", json={"dataset_id": "d", "name": "n", "prompt_id": "greet", "cases": [{"a": 1}]})
+    with patch.object(type(app.state.services.store), "render_prompt", side_effect=RuntimeError("boom")):
+        run_id = admin.post("/api/eval-runs", json=EVAL_RUN).json()["run_id"]
+        time.sleep(0.3)
+    found = admin.get(f"/api/eval-runs/{run_id}").json()
+    assert (found["status"], found["error"]) == ("failed", "RuntimeError: boom")
+
+
+def test_experiments(admin):
+    url = f"/api/teams/{SEARCH}/experiments"
+    made = admin.post(url, json={"name": "cheap?", "traffic_pct": 20, "variant_b": {"model": "x"}}).json()
+    assert (made["status"], made["traffic_pct"], made["variant_b"]) == ("active", 20, {"model": "x"})
+    one = f"{url}/{made['experiment_id']}"
+    assert admin.patch(one, json={"status": "paused"}).json()["status"] == "paused"
+    assert admin.patch(one, json={}).status_code == 400
+    assert [e["experiment_id"] for e in admin.get(url).json()] == [made["experiment_id"]]
+    assert admin.get(f"{one}/metrics").json()["metrics"] == {}
+    assert admin.get(f"{url}/none").status_code == 404
+
+
+def test_agent_works_for_the_callers_team_only(admin, join):
+    member, _ = join("m@x.io", roles={SEARCH: "member"})
+    app.state.agent = agent = AsyncMock()
+    agent.chat.return_value = {"response": "done"}
+
+    def ask(c, tenant):
+        return c.post("/api/agent/chat", json={"message": "refund me", "tenant_id": tenant}).status_code
+
+    assert (ask(member, SEARCH), ask(member, ADS), ask(_as(admin), SEARCH)) == (200, 404, 401)
+    assert agent.chat.call_args.kwargs == {"may_refund": False}
+    assert ask(admin, SEARCH) == 200 and agent.chat.call_args.kwargs == {"may_refund": True}
+    assert ask(admin, 99) == 404
+    app.state.agent = None
+    assert ask(admin, SEARCH) == 503
+
+
+def test_prices_reach_the_gateway(admin):
+    for price in (5, 7):
+        assert admin.put("/api/pricing/m", json={"in_micro_per_1k": price, "out_micro_per_1k": 9}).status_code == 200
+    assert admin.get("/api/pricing").json() == [{"model": "m", "in_micro_per_1k": 7, "out_micro_per_1k": 9}]
+    stored = run(admin, app.state.services.store.r.hgetall, "price:m")
+    assert stored == {"in_micro_per_1k": "7", "out_micro_per_1k": "9"}
+
+
+def test_a_session_covers_one_tenant(admin):
+    """Row-level security is the safety net for a query that forgets to filter by tenant."""
+    for tenant in (SEARCH, ADS):
+        admin.post(f"/api/teams/{tenant}/keys", json={"rpm": 1})
+
+    async def tenants_seen(tenant):
+        async with app.state.services.store.Session(tenant) as session:
+            seen = []
+            for _ in range(2):  # the second time in a new transaction
+                seen.append(set((await session.execute(text("SELECT tenant_id FROM api_keys"))).scalars()))
+                await session.commit()
+        return seen
+
+    for tenant, visible in ((SEARCH, {SEARCH}), (ADS, {ADS}), (PLATFORM, {SEARCH, ADS})):
+        assert run(admin, tenants_seen, tenant) == [visible, visible]

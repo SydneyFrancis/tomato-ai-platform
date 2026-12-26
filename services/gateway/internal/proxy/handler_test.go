@@ -29,25 +29,19 @@ const (
 		"data: [DONE]\n\n"
 )
 
-type settleCall struct {
-	tenantID                 int64
-	model                    string
-	promptTokens, completion int64
-}
-
 type fakeLimiter struct {
 	decision limits.Decision
 	err      error
-	settled  []settleCall
+	settled  []limits.Usage
 }
 
 func (f *fakeLimiter) Admit(_ context.Context, _ string, _ time.Time) (limits.Decision, error) {
 	return f.decision, f.err
 }
 
-func (f *fakeLimiter) Settle(_ context.Context, tenantID int64, model string, p, c int64) (int64, error) {
-	f.settled = append(f.settled, settleCall{tenantID, model, p, c})
-	return 0, nil
+func (f *fakeLimiter) Settle(_ context.Context, usage limits.Usage) error {
+	f.settled = append(f.settled, usage)
+	return nil
 }
 
 type traceRecorder struct{ events []trace.Event }
@@ -114,7 +108,8 @@ func TestStreamSettledWithProviderUsage(t *testing.T) {
 	if strings.Contains(w.Body.String(), "prompt_tokens") {
 		t.Fatal("usage chunk must be hidden")
 	}
-	if len(lim.settled) != 1 || lim.settled[0].tenantID != testTenant || lim.settled[0].model != "gpt-test" || lim.settled[0].promptTokens != 11 || lim.settled[0].completion != 4 {
+	want := limits.Usage{TenantID: testTenant, KeyID: testKeyID, RequestID: w.Header().Get("X-Request-Id"), Model: "gpt-test", PromptTokens: 11, CompletionTokens: 4}
+	if len(lim.settled) != 1 || lim.settled[0] != want {
 		t.Fatalf("settle calls = %+v", lim.settled)
 	}
 }

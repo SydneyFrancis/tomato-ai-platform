@@ -1,8 +1,5 @@
 from unittest.mock import AsyncMock
 
-from app.deps import get_store, get_users
-from app.main import app
-
 
 def test_create_prompt(admin_client, mock_store):
     mock_store.create_prompt = AsyncMock(return_value={

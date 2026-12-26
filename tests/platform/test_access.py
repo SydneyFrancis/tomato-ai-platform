@@ -1,11 +1,9 @@
 """Every /api route, what it needs, and proof that it is enforced."""
 
 import pytest
-from fastapi import APIRouter
 
-from app import main
 from app.auth import current_session
-from app.main import app
+from app.main import ROUTERS, app
 
 ACCESS = {
     ("POST", "/api/auth/login"): "public",
@@ -58,7 +56,7 @@ ACCESS = {
     ("POST", "/api/eval/team"): "test_hooks",
     ("GET", "/api/eval/providers"): "test_hooks",
     ("POST", "/api/playground/completions"): "tenant:read",
-    ("POST", "/api/agent/chat"): "public",
+    ("POST", "/api/agent/chat"): "signed_in",
     ("GET", "/api/teams/{tenant_id}/experiments"): "team:read",
     ("POST", "/api/teams/{tenant_id}/experiments"): "team:manage",
     ("GET", "/api/teams/{tenant_id}/experiments/{experiment_id}"): "team:read",
@@ -68,7 +66,7 @@ ACCESS = {
 
 
 def _api_routes():
-    for router in (v for v in vars(main).values() if isinstance(v, APIRouter)):
+    for router in ROUTERS:
         for route in router.routes:
             for method in route.methods:
                 yield method, route

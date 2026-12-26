@@ -19,7 +19,7 @@ ADMIN_URL = os.environ["DATABASE_ADMIN_URL"]
 PLATFORM_URL = make_conninfo(ADMIN_URL, user="tomato_platform", password=os.environ["PLATFORM_DB_PASSWORD"])
 AI_URL = make_conninfo(ADMIN_URL, user="tomato_ai", password=os.environ["AI_DB_PASSWORD"])
 TENANT_TABLES = ("tenants", "tenant_members", "api_keys", "usage_events", "budgets", "prompts", "prompt_versions", "datasets",
-                 "dataset_cases", "eval_runs", "eval_results", "request_traces", "audit_events")
+                 "dataset_cases", "eval_runs", "eval_results", "request_traces", "audit_events", "ab_experiments", "mock_orders")
 VECTOR = "[" + ",".join(["1"] + ["0"] * 255) + "]"
 
 
@@ -55,6 +55,9 @@ def two():
             c.execute("INSERT INTO eval_results (tenant_id, run_id, case_index, version, model) VALUES (%s, 'e', 0, 1, 'm')", (t,))
             c.execute("INSERT INTO request_traces (tenant_id, stream_id, request_id, source, status, latency_ms, created_at) VALUES (%s, '1-0', 'r', 'gateway', 200, 1, now())", (t,))
             c.execute("INSERT INTO audit_events (tenant_id, user_id, action) VALUES (%s, %s, 'x')", (t, u))
+            c.execute("INSERT INTO ab_experiments (tenant_id, experiment_id, name) VALUES (%s, 'x', 'n')", (t,))
+        with psycopg.connect(ADMIN_URL) as c:  # demo data, which only a migration writes
+            c.execute("INSERT INTO mock_orders (tenant_id, order_id, customer, product, amount_inr) VALUES (%s, 'o', 'c', 'p', 1)", (t,))
         with session(t, url=AI_URL) as c:
             c.execute("INSERT INTO cache_entries VALUES (%s, 'ctx', 'h', %s, '{}', now() + interval '1 hour')", (t, VECTOR))
     return ids[0][0], ids[1][0], ids[0][1]
@@ -132,7 +135,7 @@ def test_cached_answers_never_cross_tenants(two):
             assert tenants_seen(c, "cache_entries") == seen
 
 
-def test_ai_service_can_only_reach_the_cache(two):
+def test_ai_service_cannot_read_people_keys_or_budgets(two):
     for table in ("users", "api_keys", "tenants", "user_links", "budgets"):
         with pytest.raises(errors.InsufficientPrivilege), session(two[0], url=AI_URL) as c:
             c.execute(f"SELECT * FROM {table}")

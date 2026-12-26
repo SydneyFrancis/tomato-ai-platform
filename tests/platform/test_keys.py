@@ -19,7 +19,7 @@ def test_issue_key_team_not_found(admin_client, mock_store):
 
 def test_list_keys(admin_client, mock_store):
     mock_store.list_keys = AsyncMock(return_value=[
-        {"key_id": "k1", "tenant_id": 1, "rpm": 60, "status": "active"},
+        {"key_id": "k1", "tenant_id": 1, "rpm": 60, "status": "active", "created_by": ""},
     ])
     resp = admin_client.get("/api/teams/1/keys")
     assert resp.status_code == 200
