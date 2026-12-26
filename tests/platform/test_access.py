@@ -60,9 +60,9 @@ ACCESS = {
     ("POST", "/api/playground/completions"): "tenant:read",
     ("POST", "/api/agent/chat"): "public",
     ("GET", "/api/teams/{tenant_id}/experiments"): "team:read",
-    ("POST", "/api/teams/{tenant_id}/experiments"): "team:admin",
+    ("POST", "/api/teams/{tenant_id}/experiments"): "team:manage",
     ("GET", "/api/teams/{tenant_id}/experiments/{experiment_id}"): "team:read",
-    ("PATCH", "/api/teams/{tenant_id}/experiments/{experiment_id}"): "team:admin",
+    ("PATCH", "/api/teams/{tenant_id}/experiments/{experiment_id}"): "team:manage",
     ("GET", "/api/teams/{tenant_id}/experiments/{experiment_id}/metrics"): "team:read",
 }
 

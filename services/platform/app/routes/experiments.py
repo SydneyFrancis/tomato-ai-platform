@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from ..auth import require_team
 from ..deps import get_store
-from ..roles import ADMIN, READ, Session
+from ..roles import MANAGE, READ, Session
 from ..store import Store
 
 router = APIRouter(prefix="/api/teams/{tenant_id}/experiments", tags=["experiments"])
@@ -39,7 +39,7 @@ async def list_experiments(
 async def create_experiment(
     tenant_id: int,
     body: CreateExperiment,
-    _=Depends(require_team(ADMIN)),
+    _=Depends(require_team(MANAGE)),
     store: Store = Depends(get_store),
 ):
     eid = str(uuid.uuid4())[:8]
@@ -66,7 +66,7 @@ async def update_experiment(
     tenant_id: int,
     experiment_id: str,
     body: UpdateExperiment,
-    _=Depends(require_team(ADMIN)),
+    _=Depends(require_team(MANAGE)),
     store: Store = Depends(get_store),
 ):
     updates = body.model_dump(exclude_none=True)

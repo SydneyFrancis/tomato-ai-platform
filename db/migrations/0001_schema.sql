@@ -333,7 +333,7 @@ ALTER ROLE tomato_readonly SET default_transaction_read_only = on;
 
 INSERT INTO tenants (tenant_id, name) VALUES (1, 'Demo team');
 INSERT INTO users (user_id, email, name) VALUES (1, 'demo@tomato.example', 'Demo User');
-INSERT INTO tenant_members (tenant_id, user_id, role) VALUES (1, 1, 'admin');
+INSERT INTO tenant_members (tenant_id, user_id, role) VALUES (1, 1, 'owner');
 
 INSERT INTO prompts (tenant_id, prompt_id, name) VALUES
   (1, 'translate', 'Translation prompt'),
