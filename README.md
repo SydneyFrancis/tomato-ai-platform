@@ -61,7 +61,8 @@ curl http://129.203.53.124/v1/chat/completions \
 
 ### Run the reference agent
 
-The refund agent looks up orders with its tools and explains what the refund policy says. Every model call goes through
+The refund agent is a small [LangGraph](https://langchain-ai.github.io/langgraph/) graph: a model step and a tools step
+that take turns. It looks up orders with its tools and explains what the refund policy says. Every model call goes through
 the gateway, so it is limited, charged and traced like any other. Sign in with the demo account above, then ask:
 
 ```bash
@@ -489,7 +490,7 @@ sleep 5 && docker exec tomato-test-db sh /db/migrate.sh
 
 | Suite | Command | Needs | Tests | Coverage |
 |-------|---------|-------|-------|----------|
-| ai-service | `python -m pytest tests/ai-service` | nothing | 104 | 98% |
+| ai-service | `python -m pytest tests/ai-service` | nothing | 106 | 98% |
 | platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 153 | 94% |
 | mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 12 | 90% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |
@@ -727,7 +728,7 @@ safety net. Redis keys contain the tenant number.
 |-----------|-----------|---------|
 | Gateway | Go, net/http, go-redis, Prometheus | Go 1.26 |
 | AI Service | Python, FastAPI, httpx, uvicorn, uvloop, numpy | Python 3.12 |
-| Platform | Python, FastAPI, SQLAlchemy (async), asyncpg, argon2-cffi, PyJWT | Python 3.12 |
+| Platform | Python, FastAPI, SQLAlchemy (async), asyncpg, argon2-cffi, PyJWT, LangGraph | Python 3.12 |
 | Admin UI | React, TypeScript, Vite, Tailwind CSS | React 18 |
 | Database | PostgreSQL with pgvector | PostgreSQL 17 |
 | Cache/Streams | Redis | Redis 7 |

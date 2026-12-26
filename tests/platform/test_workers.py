@@ -178,9 +178,10 @@ def _agent(replies, store=None, refunds=None):
         asked.append({"trace_id": request.headers["X-Tomato-Trace-Id"], **json.loads(request.content)})
         return httpx.Response(200, json=replies.pop(0) if len(replies) > 1 else replies[0])
 
-    agent = RefundResolutionAgent(store or AsyncMock(), refunds or AsyncMock(), "http://gw", "sk", "m")
-    agent._client = httpx.AsyncClient(base_url="http://gw", transport=httpx.MockTransport(gateway))
-    return agent, asked
+    client = httpx.AsyncClient(transport=httpx.MockTransport(gateway))
+    with patch("app.resolution_agent.httpx") as agents_httpx:
+        agents_httpx.AsyncClient.return_value = client
+        return RefundResolutionAgent(store or AsyncMock(), refunds or AsyncMock(), "http://gw", "sk", "m"), asked
 
 
 def test_agent_uses_its_tools_on_the_callers_team():
@@ -192,17 +193,20 @@ def test_agent_uses_its_tools_on_the_callers_team():
         refunds.list_refunds.return_value = refunds.failed_requests.return_value = store.list_orders.return_value = []
         agent, asked = _agent([
             _reply(None, ("lookup_order", '{"order_id": "ORD-1"}'), ("lookup_team", '{"tenant_id": 99}'), ("list_orders", "{bad")),
-            _reply(None, ("search_failed_requests", "{}"), ("issue_refund", '{"tokens": 5, "tenant_id": 99}'),
-                   ("issue_refund", '{"tokens": -5}'), ("list_refund_history", "{}"), ("rm", "{}")),
+            _reply(None, ("search_failed_requests", "{}"), ("issue_refund", '{"tokens": 5, "tenant_id": 99, "reason": "late"}'),
+                   ("issue_refund", '{"tokens": -5, "reason": "late"}'), ("list_refund_history", "{}"), ("rm", "{}")),
             _reply("Refunded."),
         ], store, refunds)
         result = await agent.chat("refund ORD-1", 1, may_refund=True)
         await agent.close()
-        assert result["response"] == "Refunded." and result["usage"] == {"total_tokens": 3}
+        assert result["response"] == "Refunded." and result["usage"]["total_tokens"] == 3
         assert [c["result"] for c in result["tool_calls"]][1] == {"error": "team not found"}
-        assert result["tool_calls"][-1]["result"] == {"error": "unknown tool: rm"}
+        assert result["tool_calls"][2] == {"tool": "list_orders", "args": {}, "result": {"orders": []}}  # from "{bad"
+        assert "greater than 0" in result["tool_calls"][5]["result"]["error"]
+        assert "rm is not a valid tool" in result["tool_calls"][-1]["result"]["error"]
+        assert "tenant" not in json.dumps(asked[0]["tools"])  # the model is not even told about teams
         store.get_team.assert_awaited_once_with(1)  # not the 99 the model asked for
-        refunds.manual_refund.assert_awaited_once_with(1, 5, "")
+        refunds.manual_refund.assert_awaited_once_with(1, 5, "late")
         assert asked[-1]["messages"][-1]["role"] == "tool"
     run(scenario())
 
@@ -210,7 +214,7 @@ def test_agent_uses_its_tools_on_the_callers_team():
 def test_agent_cannot_refund_for_a_member_and_stops_asking():
     async def scenario():
         refunds = AsyncMock()
-        agent, asked = _agent([_reply(None, ("issue_refund", '{"tokens": 5}'))], refunds=refunds)
+        agent, asked = _agent([_reply(None, ("issue_refund", '{"tokens": 5, "reason": "late"}'))], refunds=refunds)
         result = await agent.chat("refund", 1, may_refund=False)
         assert result["tool_calls"][0]["result"] == {"error": "only an admin may issue refunds"}
         refunds.manual_refund.assert_not_called()

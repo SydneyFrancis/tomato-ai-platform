@@ -2,8 +2,12 @@
 Refund resolution agent.
 
 A tool-calling LLM agent that investigates failed requests and issues
-refunds. Sends chat completions through the gateway (dog-fooding the
-platform) and executes tools against the platform's own store.
+refunds. It is a LangGraph graph of two steps that take turns:
+
+    START -> model -> tools -> model -> ... -> END
+
+The model step asks the LLM through the gateway (dog-fooding the platform),
+the tools step runs the tools it asked for on the platform's own store.
 
 Requires TOMATO_AGENT_API_KEY to be set to a valid team API key so the
 agent's LLM calls go through the full gateway pipeline.
@@ -13,11 +17,14 @@ from __future__ import annotations
 
 import json
 import secrets
-from typing import Any
 
 import httpx
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_openai import ChatOpenAI
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
 
-from .agent_tools import TOOLS
+from .agent_tools import refund_tools
 from .refund_agent import RefundAgent
 from .store import Store
 
@@ -42,72 +49,62 @@ class RefundResolutionAgent:
     def __init__(self, store: Store, refunds: RefundAgent, gateway_url: str, api_key: str, model: str):
         self._store = store
         self._refunds = refunds
-        self._model = model
-        self._client = httpx.AsyncClient(
-            base_url=gateway_url, headers={"Authorization": f"Bearer {api_key}"}, timeout=REQUEST_TIMEOUT_SECONDS,
+        self._client = httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS)
+        # No retries here: the gateway already tries every provider.
+        self._llm = ChatOpenAI(
+            model=model, base_url=f"{gateway_url}/v1", api_key=api_key, max_retries=0, http_async_client=self._client,
         )
 
     async def close(self) -> None:
         await self._client.aclose()
 
     async def chat(self, user_message: str, tenant_id: int, *, may_refund: bool) -> dict:
-        """Answer for one team. The model cannot name another one: every tool works on tenant_id."""
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"[Context: operating on team {tenant_id}]\n\n{user_message}"},
-        ]
-        tool_calls_log: list[dict] = []
+        """Answer for one team."""
         trace_id = f"agent-{secrets.token_hex(8)}"
+        tools = refund_tools(self._store, self._refunds, tenant_id, may_refund=may_refund)
+        llm = self._llm.bind_tools(tools).bind(extra_headers={TRACE_HEADER: trace_id})
 
-        for _ in range(MAX_TOOL_ROUNDS):
-            message, usage = await self._call_llm(messages, trace_id)
-            messages.append(message)
-            if not message.get("tool_calls"):
-                break
-            for call in message["tool_calls"]:
-                name = call["function"]["name"]
-                try:
-                    args = json.loads(call["function"]["arguments"])
-                except json.JSONDecodeError:
-                    args = {}
-                result = await self._execute_tool(name, args, tenant_id, may_refund=may_refund)
-                tool_calls_log.append({"tool": name, "args": args, "result": result})
-                messages.append({
-                    "role": "tool", "tool_call_id": call["id"], "content": json.dumps(result, default=str),
-                })
-        else:
-            message, usage = await self._call_llm(messages, trace_id)
+        async def ask_model(state: MessagesState) -> dict:
+            return {"messages": [_with_readable_calls(await llm.ainvoke(state["messages"]))]}
 
-        return {"response": message.get("content", ""), "tool_calls": tool_calls_log, "usage": usage, "trace_id": trace_id}
+        graph = StateGraph(MessagesState)
+        graph.add_node("model", ask_model)
+        graph.add_node("tools", ToolNode(tools))
+        graph.add_edge(START, "model")
+        graph.add_conditional_edges("model", _next_step, ["tools", END])
+        graph.add_edge("tools", "model")
 
-    async def _call_llm(self, messages: list[dict], trace_id: str) -> tuple[dict, dict | None]:
-        """The assistant's message and the token usage."""
-        resp = await self._client.post(
-            "/v1/chat/completions", json={"model": self._model, "messages": messages, "tools": TOOLS},
-            headers={TRACE_HEADER: trace_id},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        return data.get("choices", [{}])[0].get("message", {}), data.get("usage")
+        messages = (await graph.compile().ainvoke({"messages": [
+            SystemMessage(SYSTEM_PROMPT),
+            HumanMessage(f"[Context: operating on team {tenant_id}]\n\n{user_message}"),
+        ]}))["messages"]
+        answer = messages[-1]
+        return {
+            "response": answer.text, "tool_calls": _tool_log(messages),
+            "usage": answer.response_metadata.get("token_usage"), "trace_id": trace_id,
+        }
 
-    async def _execute_tool(self, name: str, args: dict, tenant_id: int, *, may_refund: bool) -> Any:
-        match name:
-            case "lookup_order":
-                order = await self._store.get_order(tenant_id, args.get("order_id", ""))
-                return order or {"error": "order not found"}
-            case "list_orders":
-                return await self._store.list_orders(tenant_id, args.get("status"), args.get("limit", 20))
-            case "lookup_team":
-                return await self._store.get_team(tenant_id) or {"error": "team not found"}
-            case "search_failed_requests":
-                return await self._refunds.failed_requests(tenant_id, args.get("count", 50))
-            case "issue_refund" if not may_refund:
-                return {"error": "only an admin may issue refunds"}
-            case "issue_refund" if not isinstance(args.get("tokens"), int) or args["tokens"] <= 0:
-                return {"error": "tokens must be a positive number"}
-            case "issue_refund":
-                return await self._refunds.manual_refund(tenant_id, args["tokens"], args.get("reason", ""))
-            case "list_refund_history":
-                return await self._refunds.list_refunds([tenant_id], args.get("count", 20))
-            case _:
-                return {"error": f"unknown tool: {name}"}
+
+def _next_step(state: MessagesState) -> str:
+    """Run the tools the model asked for, until it asks for none or has had its rounds."""
+    rounds = sum(isinstance(m, AIMessage) for m in state["messages"])
+    return "tools" if state["messages"][-1].tool_calls and rounds <= MAX_TOOL_ROUNDS else END
+
+
+def _with_readable_calls(message: AIMessage) -> AIMessage:
+    """A call whose arguments are not valid JSON is run without any, so the model is told what is missing."""
+    unreadable = [{"name": c["name"], "args": {}, "id": c["id"]} for c in message.invalid_tool_calls]
+    return message.model_copy(update={"tool_calls": message.tool_calls + unreadable, "invalid_tool_calls": []})
+
+
+def _tool_log(messages: list[AnyMessage]) -> list[dict]:
+    """Which tools ran, with what, and what came back."""
+    log, calls = [], {}
+    for message in messages:
+        if isinstance(message, AIMessage):
+            calls = {call["id"]: call for call in message.tool_calls}
+        elif isinstance(message, ToolMessage):
+            failed = message.status == "error"
+            result = {"error": message.text} if failed else json.loads(message.text)
+            log.append({"tool": message.name, "args": calls[message.tool_call_id]["args"], "result": result})
+    return log
