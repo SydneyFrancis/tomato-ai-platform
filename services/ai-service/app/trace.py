@@ -11,7 +11,7 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from . import otel_exporter
-from .config import TOKENS_PER_PRICE
+from .config import PLATFORM_TENANT, TOKENS_PER_PRICE
 from .database import is_unreachable, tenant_session
 
 log = logging.getLogger(__name__)
@@ -27,6 +27,7 @@ NEW = ">"
 RETRY_SECONDS = 1
 HTTP_OK = 200
 DEFAULT_PRICE = "__default__"
+CLEAN_UP_SECONDS = 3600
 
 INSERT_TRACE = sa_text(
     "INSERT INTO request_traces "
@@ -40,6 +41,7 @@ INSERT_TRACE = sa_text(
     ":eid, :var, :error, :hit, :stream, to_timestamp(:ts)) "
     "ON CONFLICT DO NOTHING"
 )
+DELETE_OLD = sa_text("DELETE FROM request_traces WHERE created_at < now() - make_interval(days => :days)")
 
 
 async def _cost_micro(r: aioredis.Redis, event: dict[str, Any]) -> int:
@@ -142,3 +144,17 @@ async def run_consumer(r: aioredis.Redis, db: async_sessionmaker) -> None:
         except Exception:
             log.exception("trace consumer error, retrying in %ds", RETRY_SECONDS)
             await asyncio.sleep(RETRY_SECONDS)
+
+
+async def run_clean_up(db: async_sessionmaker, days: int) -> None:
+    """Background task: deletes the traces of all teams that are older than this."""
+    while True:
+        try:
+            async with tenant_session(db, PLATFORM_TENANT) as session:
+                deleted = (await session.execute(DELETE_OLD, {"days": days})).rowcount
+                await session.commit()
+            if deleted:
+                log.info("deleted %d traces older than %d days", deleted, days)
+        except Exception:
+            log.exception("could not delete old traces, next try in an hour")
+        await asyncio.sleep(CLEAN_UP_SECONDS)

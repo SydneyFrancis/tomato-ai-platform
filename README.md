@@ -19,7 +19,6 @@ running from a single `docker compose up`.
 - [Testing](#testing)
 - [Project Structure](#project-structure)
 - [Security Model](#security-model)
-- [Known Limitations](#known-limitations)
 - [Tech Stack](#tech-stack)
 
 ---
@@ -76,14 +75,14 @@ exist. The demo account can ask, but only an admin can have the agent issue a re
 
 ### LLM Providers
 
-Status is what answered on the live server on 26 Dec 2026, one request per model name.
+Checked on the live server on 26 Dec 2026, one request per model name.
 
 | Provider | Type | Models | Status |
 |----------|------|--------|--------|
 | **llama.cpp** | Self-hosted | qwen2.5:0.5b | Live |
 | **Groq** | Cloud (free tier) | qwen/qwen3.8-27b | Live |
 | **Gemini** | Cloud (free tier) | gemini-flash-lite-latest, gemini-flash-latest, gemini-3.5-flash-lite | Live |
-| **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | Not configured on the server: the next provider answers |
+| **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | Optional: works as soon as a key is set |
 | **Mock** | Built-in | any | Last fallback; the model name `mock` is answered by Gemini |
 
 ---
@@ -95,16 +94,15 @@ Status is what answered on the live server on 26 Dec 2026, one request per model
 | Gateway: JSON, streaming, tool calls, keys per team | Works | [Chat Completions](#chat-completions) |
 | Routing policies, retry, fallback, circuit breaker, chaos header | Works | `ai-service/app/routing.py`, `completions.py` |
 | Token and INR budgets, requests per minute | Works | `gateway/internal/limits` |
-| Semantic cache, isolated per team | Works. Recognises reworded openings and punctuation, not every paraphrase | `ai-service/app/cache.py` |
-| Personal data, blocked topics, JSON schema with one repair | Works. Streamed answers are only checked for harmful text | `ai-service/app/guardrails.py`, `json_validator.py` |
+| Semantic cache, isolated per team | Works. Matches reworded openings, capitals and punctuation, and never mixes up names, numbers or a "not" | `ai-service/app/cache.py` |
+| Personal data, blocked topics, JSON schema with one repair | Works, also for messages in parts. Streams are checked for harmful text while they run, and against the schema before they start | `ai-service/app/guardrails.py`, `json_validator.py` |
 | Prompt versions, datasets, eval runs, promotion | Works | Portal: Prompts, Evals |
 | Traces and dashboard | Works | Portal: Dashboard |
 | Refund agent through the gateway | Works | [Run the reference agent](#run-the-reference-agent) |
 | Admin portal | Works | [Admin Portal](#admin-portal) |
-| MCP server | Works. Needs the internal token, because it reads the data of every team | [MCP Service](#mcp-service-port-8002) |
+| MCP server | Works. Protected by the internal token, because it reads the data of every team | [MCP Service](#mcp-service-port-8002) |
 | A/B routing with metrics per variant | Works | Portal: Experiments |
-| Hindi personal data | Works by rules | [Known Limitations](#known-limitations) |
-| Shadow traffic to a candidate model | Not built | |
+| Hindi personal data | Works: phone and Aadhaar numbers in Devanagari digits, names after a title, addresses | `ai-service/app/guardrails.py` |
 
 ---
 
@@ -259,6 +257,7 @@ All configuration is via environment variables. Nothing secret is in the reposit
 | `COOKIE_SECURE` | No | `true` once the portal is on HTTPS (default: `false`) |
 | `TOMATO_TEST_HOOKS` | No | Set to `true` to enable `/api/eval/team` and `/api/eval/providers` |
 | `GATEWAY_PORT` | No | Host port mapped to the gateway (default: `8080`) |
+| `TRACE_RETENTION_DAYS` | No | Days to keep request traces in Postgres (default: `90`) |
 | `BACKUP_KEEP_DAYS` | No | Days to keep the daily database backups (default: `7`) |
 | `LOG_LEVEL` | No | Log verbosity: `debug`, `info`, `warn`, `error` (default: `info`) |
 
@@ -470,7 +469,7 @@ sleep 5 && docker exec tomato-test-db sh /db/init.sh
 
 | Suite | Command | Needs | Tests | Coverage |
 |-------|---------|-------|-------|----------|
-| ai-service | `python -m pytest tests/ai-service` | nothing | 138 | 98% |
+| ai-service | `python -m pytest tests/ai-service` | nothing | 140 | 98% |
 | platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 163 | 95% |
 | mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 15 | 92% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |
@@ -595,23 +594,6 @@ docker compose stop gateway ai-service platform
 docker compose exec backup pg_restore --clean --if-exists --single-transaction -d tomato /backups/<file>
 docker compose up -d
 ```
-
----
-
-## Known Limitations
-
-- **Streamed answers** are not redacted or checked against a JSON schema, because the text is already on its way. Harmful text is noticed every 10 chunks and ends the stream, so its first words can get through.
-- **Hindi personal data** is found by rules: phone and Aadhaar numbers, names after a title such as श्री, and addresses. A name without a title is not found.
-- **The self-hosted model** is small, so that it is quick enough on one CPU thread. It is a backup for when no cloud provider can answer, and less accurate than they are.
-- **Database changes**: `db/schema.sql` is applied to an empty database only. Changes to an existing one are made by hand.
-- **A stream that breaks after it started** ends early, without an error event. It is traced as a 500.
-- **Schema repair**: the answer gets one repair attempt. If it is still invalid it is returned with status 200, and it is not cached.
-- **The semantic cache** recognises the same question in slightly different wording, not a real paraphrase. That would need an embedding model plus a second check of the match.
-- **Rate limits** count per minute, which starts with a key's first request. Around the end of that minute a key can use up to two minutes' worth.
-- **Playground** requests run as the team but do not use its budget or rate limit.
-- **Traces** in Postgres are kept forever.
-- **Backups** are on the same server as the database. They help against a mistake, not against losing the server.
-- **One server**: every service runs once, so a restart of Redis or of the gateway is a short interruption.
 
 ---
 

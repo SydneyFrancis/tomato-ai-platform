@@ -79,7 +79,10 @@ async def lifespan(app: FastAPI):
         otel_exporter.init(settings.otel_endpoint)
 
     rdb_consumer = aioredis.from_url(settings.redis_url, decode_responses=False, max_connections=10)
-    consumer_task = asyncio.create_task(trace.run_consumer(rdb_consumer, db))
+    workers = [
+        asyncio.create_task(trace.run_consumer(rdb_consumer, db)),
+        asyncio.create_task(trace.run_clean_up(db, settings.trace_retention_days)),
+    ]
 
     app.state.router = router
     app.state.cache = cache
@@ -88,9 +91,10 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    consumer_task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await consumer_task
+    for worker in workers:
+        worker.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await worker
     await rdb_consumer.aclose()
     if health_checker:
         await health_checker.stop()

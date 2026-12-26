@@ -207,7 +207,7 @@ CREATE TABLE eval_results (
 
 -- ---------------------------------------------------------------- logs
 
-CREATE TABLE request_traces (                           -- no prompts, replies or keys; nothing deletes old rows yet
+CREATE TABLE request_traces (                           -- no prompts, replies or keys; ai-service deletes old rows
   tenant_id         bigint      NOT NULL REFERENCES tenants,  -- 0: unknown API key
   stream_id         text        NOT NULL,               -- Redis stream entry, so re-reading adds nothing
   request_id        text        NOT NULL,

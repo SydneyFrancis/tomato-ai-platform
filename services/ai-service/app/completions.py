@@ -44,6 +44,9 @@ OUTPUT_REFUSAL = "I'm unable to provide that information."
 # A running stream is checked every so many chunks, looking back a little further than that.
 STREAM_CHECK_EVERY = 10
 STREAM_CHECK_WINDOW = 30
+STREAM_BROKE = sse.encode({"error": {
+    "message": "The provider ended the stream early.", "type": "error", "code": "stream_interrupted",
+}})
 
 
 class _RateLimited(Exception):
@@ -126,7 +129,9 @@ class CompletionService:
 
     async def _ask_providers(self, call: Call, provider_body: dict, chaos_fail: str | None) -> JSONResponse | StreamingResponse:
         """The first answer that a provider gives, asked in the order of the team's policy."""
-        respond = self._stream_response if call.req["stream"] else self._json_response
+        # An answer with a schema is checked, and repaired once, before any of it is sent.
+        live = call.req["stream"] and not call.req["json_schema"]
+        respond = self._stream_response if live else self._json_response
         for position, (name, provider) in enumerate(self._router.ordered_providers(call.req["model"], call.policy)):
             if name == chaos_fail or not await self._router.may_call(name):
                 continue
@@ -146,14 +151,11 @@ class CompletionService:
     def _cached_response(self, call: Call, answer: dict) -> JSONResponse | StreamingResponse:
         log.info("cache hit for %s (stream=%s)", call.request_id, call.req["stream"])
         self._trace(call, provider=CACHE_PROVIDER, answer=answer, cache_hit=True)
-        headers = {HEADER_CACHE: "hit", HEADER_PROVIDER: CACHE_PROVIDER}
-        if call.req["stream"]:
-            return StreamingResponse(iter(sse.replay(answer)), media_type=sse.MEDIA_TYPE, headers=headers)
-        return JSONResponse(answer, headers=headers)
+        return _whole_response(call, answer, {HEADER_CACHE: "hit", HEADER_PROVIDER: CACHE_PROVIDER})
 
     async def _json_response(
         self, call: Call, name: str, provider: OpenAIProvider, body: dict, *, fallback: bool,
-    ) -> JSONResponse:
+    ) -> JSONResponse | StreamingResponse:
         answer = await self._with_429_retry(name, call, lambda: provider.chat(body))
         await self._router.breakers[name].record_success()
 
@@ -168,7 +170,7 @@ class CompletionService:
 
         self._save_to_cache(call, answer)
         self._trace(call, provider=name, answer=answer, fallback=fallback)
-        return JSONResponse(answer, headers={HEADER_CACHE: "miss", HEADER_PROVIDER: name})
+        return _whole_response(call, answer, {HEADER_CACHE: "miss", HEADER_PROVIDER: name})
 
     async def _stream_response(
         self, call: Call, name: str, provider: OpenAIProvider, body: dict, *, fallback: bool,
@@ -202,6 +204,7 @@ class CompletionService:
         except PROVIDER_ERRORS as exc:
             status = 500
             log.warning("stream from %s broke: %s", name, exc)
+            yield STREAM_BROKE
         finally:
             # Also reached when the client goes away, where complete is still False: half an answer is not cached.
             answer = sse.collect(chunks, call.req["model"])
@@ -296,6 +299,13 @@ class CompletionService:
             "response_preview": (_first_content(answer) or "")[:TRACE_PREVIEW_CHARS],
             "experiment_id": call.experiment_id, "variant": call.variant,
         }))
+
+
+def _whole_response(call: Call, answer: dict, headers: dict[str, str]) -> JSONResponse | StreamingResponse:
+    """A finished answer, in the form that was asked for."""
+    if call.req["stream"]:
+        return StreamingResponse(iter(sse.replay(answer)), media_type=sse.MEDIA_TYPE, headers=headers)
+    return JSONResponse(answer, headers=headers)
 
 
 def _is_harmful(answer: dict) -> bool:

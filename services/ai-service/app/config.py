@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     # Applies after every meaningful word already matched exactly (see cache.py).
     cache_similarity_threshold: float = Field(0.6, ge=0, le=1)
     cache_ttl_seconds: int = Field(3600, gt=0)
+    trace_retention_days: int = Field(90, gt=0)
     guardrails_enabled: bool = True
     default_provider: str = PROVIDER_OPENAI
     mock_provider_url: str = ""

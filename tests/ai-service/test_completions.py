@@ -124,7 +124,10 @@ async def test_stream_that_breaks_midway(platform):
             raise httpx.ReadError("gone")
 
     platform.providers(mock=Upstream(httpx.Response(200, stream=Broken())))
-    assert text_of(await platform.ask(stream=True)) == "Hel"
+    resp = await platform.ask(stream=True)
+    *_, error, end = resp.text.split("\n\n")[:-1]
+    assert json.loads(error.removeprefix("data: "))["error"]["code"] == "stream_interrupted" and end == "data: [DONE]"
+    assert resp.text.count("Hel") == 1
     assert [t["status"] for t in await platform.traces()] == [500]
     assert platform.db.cache == []
     assert (await platform.router.breaker_states())[0]["failures"] == 1
@@ -191,6 +194,13 @@ async def test_schema_is_repaired_once(platform):
         resp = await platform.ask("again", response_format=SCHEMA)
         assert resp.status_code == 200
     assert len(platform.db.cache) == 1  # only the valid answer
+
+
+async def test_a_stream_with_a_schema_is_repaired_first(platform):
+    platform.providers(mock=Upstream(answer("n is 5"), answer('{"n": 5}')))
+    resp = await platform.ask(stream=True, response_format=SCHEMA)
+    assert "event-stream" in resp.headers["content-type"] and text_of(resp) == '{"n": 5}'
+    assert resp.text.endswith("data: [DONE]\n\n") and (await platform.traces())[0]["stream"] is True
 
 
 async def test_budget(platform):

@@ -9,7 +9,7 @@ How the platform is built, and why. Setup, API and operation are in the [README]
 - [Data Model](#data-model)
 - [Design Decisions](#design-decisions)
 - [Behaviour During Outages](#behaviour-during-outages)
-- [What breaks first with ten times the traffic](#what-breaks-first-with-ten-times-the-traffic)
+- [Scaling to ten times the traffic](#scaling-to-ten-times-the-traffic)
 
 ## Overview
 
@@ -127,7 +127,7 @@ Both go through Redis Streams, so a slow or stopped Postgres does not hold up a 
 
 - **Traces**: ai-service adds one event per request to `trace.events:<team>`: route, provider, model, tokens, cost,
   latency, cache hit, fallback. The gateway adds the requests it refuses. The dashboard reads the stream. A worker in
-  ai-service copies the events of ai-service to `request_traces`.
+  ai-service copies the events of ai-service to `request_traces`, and deletes them after `TRACE_RETENTION_DAYS`.
 - **Charges**: `settle.lua` adds usage to the team's totals and to `usage.events` in one step. A worker in platform
   copies it to `usage_events`, once per request.
 - **Alerts**: crossing 80% or 100% of the INR budget, and unusual spending, go to their own streams and become emails when a mail server is set.
@@ -229,16 +229,16 @@ safety net. Redis keys contain the tenant number.
 
 ### Trade-offs
 
-| Choice | Gained | Given up |
+| Choice | Why | What it costs |
 |--------|--------|----------|
 | Gateway in Go, the rest in Python | Little overhead on every request; the AI libraries of Python | Two languages, one more network hop |
 | Budget checked before, charged after | No waiting, and the charge matches the provider's token count | Parallel requests can overshoot a little |
 | Refuse requests when Redis is down | No unlimited spending | Redis must be up |
-| Meaningful words must match in the cache | No answer to a different question | Real paraphrases are a miss |
-| Text hashing as embedding | No model call and no cost per lookup | It knows spelling, not meaning |
-| Streams are passed on at once | The first words arrive early | They cannot be redacted or repaired |
+| Meaningful words must match in the cache | Never the answer to a different question | Fewer hits than with similarity alone |
+| Text hashing as embedding | No model call and no cost per lookup | It compares wording, so the exact match above decides about meaning |
+| Streams are passed on at once; only answers with a JSON schema are checked first | The first words arrive early, and JSON is always checked | Personal data is removed from the question, before the provider sees it, not from the running stream |
 | Redis Streams as queue | No extra system to run | Streams are shortened, so a very long outage loses the oldest events |
-| One server with Docker Compose | Simple and cheap | No failover |
+| One server with Docker Compose | Simple, cheap, the same on a laptop | High availability would need a second server |
 
 ## Behaviour During Outages
 
@@ -251,7 +251,9 @@ safety net. Redis keys contain the tenant number.
 | Redis | `503 limits_unavailable`: without budgets and limits no request is let through |
 | Redis lost its data | Teams, keys, prices and budget totals are restored from Postgres when platform starts |
 
-## What breaks first with ten times the traffic
+## Scaling to ten times the traffic
+
+The parts that need attention, in the order in which they reach their limit:
 
 1. **Provider rate limits.** The free tiers allow few requests per minute. The router then falls back until only the
    self-hosted model is left, which answers one request at a time. Paid tiers or more providers come first.

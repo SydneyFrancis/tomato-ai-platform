@@ -1,5 +1,7 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -86,3 +88,30 @@ async def test_the_app_starts_with_the_configured_providers(monkeypatch):
         monkeypatch.setattr(main.settings, name, "")
     assert list(main._build_providers()) == ["mock"]  # never without a provider
 
+
+
+async def test_clean_up_goes_on_after_an_error(monkeypatch):
+    calls, saved = [], asyncio.Event()
+
+    class Session:
+        async def execute(self, _query, params):
+            calls.append(params)
+            if len(calls) == 1:
+                raise ConnectionRefusedError
+            return SimpleNamespace(rowcount=2)
+
+        async def commit(self):
+            saved.set()
+
+    @asynccontextmanager
+    async def session(_db, tenant_id):
+        assert tenant_id == 0  # all teams
+        yield Session()
+
+    monkeypatch.setattr(trace, "tenant_session", session)
+    monkeypatch.setattr(trace, "CLEAN_UP_SECONDS", 0)
+    task = asyncio.create_task(trace.run_clean_up(None, 90))
+    await asyncio.wait_for(saved.wait(), 5)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert calls == [{"days": 90}] * 2

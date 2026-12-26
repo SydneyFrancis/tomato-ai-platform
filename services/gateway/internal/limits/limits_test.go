@@ -124,24 +124,24 @@ func TestReservationsHoldBudgetUntilReleased(t *testing.T) {
 	reserve(OutcomeOK, 100)
 }
 
-func TestRateLimitWindowStartsWithTheFirstRequest(t *testing.T) {
+func TestRateLimitLooksAtTheLastMinute(t *testing.T) {
 	l, rdb := newLimits(t, map[string]any{"rpm": 2}, nil)
-	ctx, window := context.Background(), "rl:7:key_1"
-	for i, want := range []string{OutcomeOK, OutcomeOK, OutcomeRateLimit} {
-		if got := admit(t, l, apiKey); got.Outcome != want {
-			t.Fatalf("request %d: %s, want %s", i+1, got.Outcome, want)
+	ctx, requests := context.Background(), "requests:7:key_1"
+	ago := func(d time.Duration) redis.Z {
+		return redis.Z{Score: float64(time.Now().Add(-d).UnixMilli()), Member: d.String()}
+	}
+	rdb.ZAdd(ctx, requests, ago(61*time.Second), ago(15*time.Second)) // the first one no longer counts
+	if got := admit(t, l, apiKey); got.Outcome != OutcomeOK {
+		t.Fatalf("second request of this minute: %s", got.Outcome)
+	}
+	for range 3 { // refused requests do not make the wait longer
+		got := admit(t, l, apiKey)
+		if got.Outcome != OutcomeRateLimit || got.RetryAfter < 44 || got.RetryAfter > 46 || got.RemainingTokens != 0 {
+			t.Fatalf("got %+v, want to retry after 45 s", got)
 		}
 	}
-	rdb.Expire(ctx, window, 45*time.Second)
-	if got := admit(t, l, apiKey); got.RetryAfter < 44 || got.RetryAfter > 45 || got.RemainingTokens != 0 {
-		t.Fatalf("got %+v, want to retry after 45 s", got)
-	}
-	rdb.Del(ctx, window) // as when it expires
-	if got := admit(t, l, apiKey); got.Outcome != OutcomeOK {
-		t.Fatalf("next window: %s", got.Outcome)
-	}
-	if ttl := rdb.TTL(ctx, window).Val(); ttl <= 0 || ttl > rateWindow {
-		t.Fatalf("the window would not end: ttl %v", ttl)
+	if ttl := rdb.TTL(ctx, requests).Val(); ttl <= 0 || ttl > rateWindow {
+		t.Fatalf("the entries would stay: ttl %v", ttl)
 	}
 }
 
