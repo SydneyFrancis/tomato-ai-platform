@@ -22,6 +22,14 @@ def _encoding_of(model: str) -> tiktoken.Encoding:
     return ENCODINGS.get(name, ENCODINGS[DEFAULT_ENCODING])
 
 
+def cut(text: str, model: str, limit: int) -> str:
+    """The first limit tokens of the text."""
+    enc = _encoding_of(model)
+    tokens = enc.encode(text, disallowed_special=())
+    # A cut inside a character leaves a replacement character behind.
+    return text if len(tokens) <= limit else enc.decode(tokens[:limit]).rstrip("\ufffd")
+
+
 def count_messages(messages: list[dict], model: str) -> int:
     enc = _encoding_of(model)
     total = 0

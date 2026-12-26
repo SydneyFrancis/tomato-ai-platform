@@ -33,14 +33,23 @@ type fakeLimiter struct {
 	decision limits.Decision
 	err      error
 	settled  []limits.Usage
+	reserved int64 // what is still held after the requests
 }
 
-func (f *fakeLimiter) Admit(_ context.Context, _ string, _ time.Time, _ int64) (limits.Decision, error) {
+func (f *fakeLimiter) Admit(_ context.Context, _ string, _ time.Time, estimated int64) (limits.Decision, error) {
+	if f.err == nil && f.decision.Outcome == limits.OutcomeOK {
+		f.reserved += estimated
+	}
 	return f.decision, f.err
 }
 
 func (f *fakeLimiter) Settle(_ context.Context, usage limits.Usage) error {
 	f.settled = append(f.settled, usage)
+	return nil
+}
+
+func (f *fakeLimiter) Release(_ context.Context, _, estimated int64) error {
+	f.reserved -= estimated
 	return nil
 }
 
@@ -108,11 +117,8 @@ func TestStreamSettledWithProviderUsage(t *testing.T) {
 	if strings.Contains(w.Body.String(), "prompt_tokens") {
 		t.Fatal("usage chunk must be hidden")
 	}
-	if len(lim.settled) != 1 {
-		t.Fatalf("expected 1 settle call, got %d", len(lim.settled))
-	}
-	got := lim.settled[0]
-	if got.TenantID != testTenant || got.KeyID != testKeyID || got.Model != "gpt-test" || got.PromptTokens != 11 || got.CompletionTokens != 4 {
+	want := limits.Usage{TenantID: testTenant, KeyID: testKeyID, RequestID: w.Header().Get("X-Request-Id"), Model: "gpt-test", PromptTokens: 11, CompletionTokens: 4}
+	if len(lim.settled) != 1 || lim.settled[0] != want {
 		t.Fatalf("settle calls = %+v", lim.settled)
 	}
 }
@@ -211,6 +217,22 @@ func TestUpstreamFailureDoesNotSettle(t *testing.T) {
 	}
 	if len(lim.settled) != 0 {
 		t.Fatalf("should not settle on upstream failure: %+v", lim.settled)
+	}
+}
+
+func TestReservationIsReleasedHoweverTheRequestEnds(t *testing.T) {
+	for name, up := range map[string]*scriptedUpstream{
+		"answer":    {status: 200, headers: map[string]string{"Content-Type": "text/event-stream"}, body: scriptedStream},
+		"cache hit": {status: 200, headers: map[string]string{"X-Tomato-Cache": "hit"}, body: `{}`},
+		"refused":   {status: 451, body: `{}`},
+		"down":      {err: io.ErrUnexpectedEOF},
+	} {
+		lim := &fakeLimiter{decision: okDecision()}
+		h, _ := newTestHandler(lim, up, false)
+		serve(h, streamBody, nil)
+		if lim.reserved != 0 {
+			t.Errorf("%s: %d tokens still reserved", name, lim.reserved)
+		}
 	}
 }
 

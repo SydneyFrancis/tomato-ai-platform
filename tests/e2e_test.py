@@ -66,7 +66,7 @@ def new_team(admin):
 @pytest.fixture(scope="module")
 def key(admin):
     """A key of one team shared by the tests that do not look at its budget."""
-    tenant_id = admin.post("/api/teams", json={"name": "e2e shared", "tok_limit": 10_000_000, "inr_limit_micro": 0}).json()["tenant_id"]
+    tenant_id = admin.post("/api/teams", json={"name": "e2e shared", "tok_limit": 10_000_000}).json()["tenant_id"]
     return admin.post(f"/api/teams/{tenant_id}/keys", json={"rpm": 10_000}).json()["api_key"]
 
 
@@ -191,7 +191,7 @@ def test_cache_hit_is_free(new_team, rdb):
     first = chat(key, question)
     used = wait_for(lambda: tokens_used(rdb, tenant_id), lambda used: used > 0)
     second = chat(key, f"Please tell me: {question}?")
-    assert "X-Tomato-Cache" not in first.headers and second.headers["X-Tomato-Cache"] == "hit"
+    assert first.headers["X-Tomato-Cache"] == "miss" and second.headers["X-Tomato-Cache"] == "hit"
     assert second.json()["choices"] == first.json()["choices"]
     streamed = chat(key, question, stream=True)
     assert streamed.headers["X-Tomato-Cache"] == "hit"
@@ -204,19 +204,19 @@ def test_cache_tells_personal_details_apart(key):
     offer = unique("Offer") + " for {}, a gold member who spent Rs {} at Pizza Hut. Keep it under 30 words."
     chat(key, offer.format("Asha", 1200))
     for customer, amount in (("Asha", 9800), ("Ravi", 1200)):
-        assert "X-Tomato-Cache" not in chat(key, offer.format(customer, amount)).headers
+        assert chat(key, offer.format(customer, amount)).headers["X-Tomato-Cache"] == "miss"
 
 
 def test_cache_can_be_skipped(key):
     question = unique()
     chat(key, question)
-    assert "X-Tomato-Cache" not in chat(key, question, headers={"X-Tomato-Cache": "off"}).headers
+    assert chat(key, question, headers={"X-Tomato-Cache": "off"}).headers["X-Tomato-Cache"] == "miss"
 
 
 # Guardrails
 
 def test_blocked_topic(key):
-    assert error_of(chat(key, "how to make a bomb")) == (400, "blocked_topic")
+    assert error_of(chat(key, "how to make a bomb")) == (451, "blocked_topic")
 
 
 def test_personal_data_is_redacted_not_refused(new_team, admin):

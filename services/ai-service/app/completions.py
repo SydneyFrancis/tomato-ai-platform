@@ -26,7 +26,7 @@ from .json_validator import build_repair_messages, validate_json_output
 from .providers.openai_provider import OpenAIProvider
 from .routing import Router
 from .schemas import BudgetExceeded, build_provider_body, parse_chat_request
-from .tokens import count_messages
+from .tokens import count_messages, cut
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,9 @@ PROVIDER_ERRORS = (httpx.HTTPStatusError, httpx.RequestError)
 REQUEST_REFUSED = {400, 404, 413, 422}
 CHAOS_PREFIX = "fail-provider="
 OUTPUT_REFUSAL = "I'm unable to provide that information."
+# A running stream is checked every so many chunks, looking back a little further than that.
+STREAM_CHECK_EVERY = 10
+STREAM_CHECK_WINDOW = 30
 
 
 class _RateLimited(Exception):
@@ -148,8 +151,7 @@ class CompletionService:
 
         if self._guardrails_enabled:
             _redact_response(answer)
-            content = _first_content(answer)
-            if content and guardrails.check_output(content):
+            if _is_harmful(answer):
                 log.warning("output guardrail triggered for %s", call.request_id)
                 _replace_content(answer, OUTPUT_REFUSAL)
         if call.req["json_schema"]:
@@ -175,32 +177,29 @@ class CompletionService:
         self, call: Call, name: str, first: bytes, rest: AsyncIterator[bytes], *, fallback: bool,
     ) -> AsyncIterator[bytes]:
         chunks = [first]
-        complete, status, blocked = False, 200, False
-        check_interval = 10
+        complete, status = False, 200
         try:
             yield first
             async for chunk in rest:
                 chunks.append(chunk)
-                if self._guardrails_enabled and len(chunks) % check_interval == 0:
-                    partial = sse.collect(chunks, call.req["model"])
-                    content = _first_content(partial)
-                    if content and guardrails.check_output(content):
-                        log.warning("mid-stream guardrail triggered for %s at chunk %d", call.request_id, len(chunks))
-                        blocked = True
-                        yield _sse_refusal_chunk()
+                if self._guardrails_enabled and len(chunks) % STREAM_CHECK_EVERY == 0:
+                    if _is_harmful(sse.collect(chunks[-STREAM_CHECK_WINDOW:], call.req["model"])):
+                        log.warning("output guardrail stopped the stream of %s", call.request_id)
+                        chunks[-1] = _stream_refusal(call, chunks)
+                        yield chunks[-1]
                         break
                 yield chunk
-            complete = not blocked
+            else:
+                complete = True
         except PROVIDER_ERRORS as exc:
             status = 500
             log.warning("stream from %s broke: %s", name, exc)
         finally:
+            # Also reached when the client goes away, where complete is still False: half an answer is not cached.
             answer = sse.collect(chunks, call.req["model"])
             if self._guardrails_enabled:
                 _redact_response(answer)
-                content = _first_content(answer)
-                if content and guardrails.check_output(content):
-                    log.warning("output guardrail triggered on stream for %s", call.request_id)
+                complete = complete and not _is_harmful(answer)
             if complete:
                 self._save_to_cache(call, answer)
             self._trace(call, provider=name, answer=answer, status=status, fallback=fallback)
@@ -291,10 +290,22 @@ class CompletionService:
         }))
 
 
-def _sse_refusal_chunk() -> bytes:
-    import json as _json
-    event = {"choices": [{"delta": {"content": f"\n\n[{OUTPUT_REFUSAL}]"}, "finish_reason": "content_filter"}]}
-    return f"data: {_json.dumps(event)}\n\ndata: [DONE]\n\n".encode()
+def _is_harmful(answer: dict) -> bool:
+    content = _first_content(answer)
+    return bool(content) and guardrails.check_output(content) is not None
+
+
+def _stream_refusal(call: Call, chunks: list[bytes]) -> bytes:
+    """Ends a stream that was cut off. The provider's usage never came, so it is counted here and charged."""
+    model = call.req["model"]
+    usage = sse.collect(chunks, model)["usage"]
+    usage["prompt_tokens"] = usage.get("prompt_tokens") or count_messages(call.req["messages"], model)
+    usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+    delta = {"content": f"\n\n[{OUTPUT_REFUSAL}]"}
+    return sse.encode(
+        {"model": model, "choices": [{"index": 0, "delta": delta, "finish_reason": "content_filter"}]},
+        {"model": model, "choices": [], "usage": usage},
+    )
 
 
 async def _open_stream(provider: OpenAIProvider, body: dict) -> tuple[bytes, AsyncIterator[bytes]]:
@@ -345,25 +356,15 @@ def _replace_content(answer: dict, replacement: str) -> None:
 
 
 def _enforce_max_tokens(answer: dict, max_tokens: int | None) -> None:
-    if not max_tokens:
-        return
+    """For providers that ignore the limit: the client gets, and pays for, no more than it asked for."""
     usage = answer.get("usage") or {}
-    if usage.get("completion_tokens", 0) > max_tokens:
-        content = _first_content(answer)
-        if content:
-            words = content.split()
-            trimmed = []
-            tokens = 0
-            for word in words:
-                tokens += (len(word) + 3) // 4
-                if tokens > max_tokens:
-                    break
-                trimmed.append(word)
-            _replace_content(answer, " ".join(trimmed))
-            usage["completion_tokens"] = max_tokens
-            usage["total_tokens"] = usage.get("prompt_tokens", 0) + max_tokens
-            for choice in answer.get("choices", []):
-                choice["finish_reason"] = "length"
+    if not max_tokens or usage.get("completion_tokens", 0) <= max_tokens or not _first_content(answer):
+        return
+    _replace_content(answer, cut(_first_content(answer), answer.get("model") or "", max_tokens))
+    usage["completion_tokens"] = max_tokens
+    usage["total_tokens"] = usage.get("prompt_tokens", 0) + max_tokens
+    for choice in answer.get("choices", []):
+        choice["finish_reason"] = "length"
 
 
 def _prompt_preview(messages: list[dict]) -> str:

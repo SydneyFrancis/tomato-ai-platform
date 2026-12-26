@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, type Message, type Prompt } from "../api";
 import { useSession } from "../session";
 
-const MODELS = ["gpt-4o", "gpt-4o-mini", "gemini-flash-lite-latest", "qwen/qwen3.8-27b", "qwen2.5:0.5b"];
+const MODELS = ["gpt-4o", "gpt-4o-mini", "gemini-flash-lite-latest", "qwen/qwen3.8-27b", "qwen3.5:4b"];
 
 /** The names used as {{name}} in a template. */
 const variablesOf = (template: string) => [...new Set([...template.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]))];

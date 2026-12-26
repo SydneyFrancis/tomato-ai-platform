@@ -22,8 +22,8 @@ CREATE TABLE tenants (
   status          text        NOT NULL DEFAULT 'active'  CHECK (status IN ('active', 'disabled')),
   routing_policy  text        NOT NULL DEFAULT 'default' CHECK (routing_policy IN ('default', 'cheapest', 'fastest', 'quality')),
   budget_policy   text        NOT NULL DEFAULT 'soft'    CHECK (budget_policy IN ('soft', 'hard')),
-  tok_limit       bigint      NOT NULL DEFAULT 1000000   CHECK (tok_limit >= 0),        -- 0 = unlimited
-  inr_limit_micro bigint      NOT NULL DEFAULT 500000000 CHECK (inr_limit_micro >= 0),  -- 0 = unlimited
+  tok_limit       bigint      NOT NULL DEFAULT 1000000   CHECK (tok_limit >= 0),        -- 0 = no budget
+  inr_limit_micro bigint      NOT NULL DEFAULT 500000000 CHECK (inr_limit_micro >= 0),  -- 0 = no budget
   blocked_topics  jsonb       NOT NULL DEFAULT '[]',
   created_at      timestamptz NOT NULL DEFAULT now()
 );
@@ -342,7 +342,7 @@ ALTER ROLE tomato_readonly SET default_transaction_read_only = on;
 
 -- Both get number 1 from their sequence, so the next team and user continue from 2.
 INSERT INTO tenants (name) VALUES ('Demo team');
-INSERT INTO users (email, is_admin) VALUES ('demo@tomato.example', true);
+INSERT INTO users (email) VALUES ('demo@tomato.example');
 INSERT INTO tenant_members (tenant_id, user_id, role) VALUES (1, 1, 'owner');
 
 INSERT INTO prompts (tenant_id, prompt_id, name) VALUES
@@ -382,9 +382,4 @@ INSERT INTO mock_orders (tenant_id, order_id, customer, product, amount_inr, sta
   (1, 'ORD-1012', 'Rohit Agarwal', 'SSD External 1TB', 5999, 'delivered', now() - interval '12 days'),
   (1, 'ORD-1013', 'Pooja Deshmukh', 'Noise Cancelling Headphones', 7999, 'cancelled', now() - interval '3 days'),
   (1, 'ORD-1014', 'Arjun Malhotra', 'Tablet Stand Adjustable', 899, 'delivered', now() - interval '15 days'),
-  (1, 'ORD-1015', 'Nisha Chopra', 'Wireless Charger Pad', 1199, 'returned', now() - interval '9 days'),
-  (2, 'ORD-2001', 'Kiran Rao', 'Mechanical Keyboard TKL', 4599, 'delivered', now() - interval '6 days'),
-  (2, 'ORD-2002', 'Sanjay Bhatt', 'USB Microphone Condenser', 3299, 'shipped', now() - interval '2 days'),
-  (2, 'ORD-2003', 'Divya Saxena', 'Webcam 4K Ultra', 4999, 'returned', now() - interval '5 days'),
-  (2, 'ORD-2004', 'Manish Tiwari', 'Desk Lamp LED', 1899, 'delivered', now() - interval '11 days'),
-  (2, 'ORD-2005', 'Ritu Kapoor', 'Mouse Pad XXL', 699, 'pending', now() - interval '1 day');
+  (1, 'ORD-1015', 'Nisha Chopra', 'Wireless Charger Pad', 1199, 'returned', now() - interval '9 days');

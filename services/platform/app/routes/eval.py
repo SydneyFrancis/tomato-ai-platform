@@ -18,8 +18,6 @@ async def eval_create_team(request: Request, store: Store = Depends(get_store)):
     budget_inr = body.get("budget_inr", DEFAULT_INR_LIMIT)
     inr_micro = int(budget_inr * MICRO_INR)
     tok_limit = body.get("tok_limit", DEFAULT_TOK_LIMIT)
-    if "budget_inr" in body and budget_inr == 0:
-        tok_limit = 0
     team = await store.create_team(
         str(body.get("name", "")),
         tok_limit=tok_limit,
@@ -40,6 +38,6 @@ async def eval_providers():
             "openai": ["gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo"],
             "gemini": ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.5-flash-lite"],
             "groq": ["qwen/qwen3.8-27b", "allam-2-7b", "openai/gpt-oss-20b"],
-            "llamacpp": ["qwen2.5:0.5b"],
+            "llamacpp": ["qwen3.5:4b"],
         },
     }

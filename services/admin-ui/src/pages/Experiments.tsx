@@ -62,13 +62,13 @@ export default function Experiments() {
               <label className="text-xs text-gray-500 block mb-1">Variant A model</label>
               <input value={(form.variant_a as any).model}
                 onChange={(e) => setForm({ ...form, variant_a: { ...form.variant_a, model: e.target.value } })}
-                className={`${INPUT} w-full`} placeholder="qwen2.5:0.5b" />
+                className={`${INPUT} w-full`} placeholder="gemini-flash-lite-latest" />
             </div>
             <div className="flex-1">
               <label className="text-xs text-gray-500 block mb-1">Variant B model</label>
               <input value={(form.variant_b as any).model}
                 onChange={(e) => setForm({ ...form, variant_b: { ...form.variant_b, model: e.target.value } })}
-                className={`${INPUT} w-full`} placeholder="qwen2.5:3b" />
+                className={`${INPUT} w-full`} placeholder="qwen/qwen3.8-27b" />
             </div>
             <button onClick={create} className={`${DARK_BUTTON} self-end whitespace-nowrap`}>Create</button>
           </div>

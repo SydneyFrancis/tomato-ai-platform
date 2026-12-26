@@ -39,8 +39,8 @@ def collect(chunks: list[bytes], model: str) -> dict[str, Any]:
     if tool_calls:
         message |= {"content": message["content"] or None, "tool_calls": [tool_calls[i] for i in sorted(tool_calls)]}
     usage = answer.get("usage") or {}
-    if not usage.get("completion_tokens") and content:
-        text = "".join(content)
+    text = "".join(content)
+    if text and not usage.get("completion_tokens"):  # the stream ended before the provider sent its count
         estimated = (len(text) + 3) // 4
         answer["usage"] = {**usage, "completion_tokens": estimated, "total_tokens": usage.get("prompt_tokens", 0) + estimated}
     return {**answer, "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}]}
@@ -70,4 +70,13 @@ def replay(answer: dict[str, Any]) -> list[bytes]:
     ]
     if answer.get("usage"):
         events.append({**base, "choices": [], "usage": answer["usage"]})
-    return [f"{DATA} ".encode() + payload + b"\n\n" for payload in (*map(orjson.dumps, events), DONE.encode())]
+    return [_event(orjson.dumps(event)) for event in events] + [_event(DONE.encode())]
+
+
+def encode(*events: dict[str, Any]) -> bytes:
+    """The last events of a stream, and its end."""
+    return b"".join(_event(payload) for payload in (*map(orjson.dumps, events), DONE.encode()))
+
+
+def _event(payload: bytes) -> bytes:
+    return f"{DATA} ".encode() + payload + b"\n\n"

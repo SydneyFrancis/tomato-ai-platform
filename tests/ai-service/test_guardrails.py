@@ -1,5 +1,3 @@
-from unittest.mock import patch
-
 from app.guardrails import check_blocked, check_output, redact_messages, redact_pii
 
 
@@ -75,22 +73,22 @@ def test_redact_hindi_aadhaar():
     assert "[REDACTED]" in redact_pii("आधार: १२३४ ५६७८ ९०१२")
 
 
-@patch("app.guardrails._llm_hindi_pii", return_value=["श्री राजेश कुमार शर्मा"])
-def test_redact_hindi_name(_mock):
+def test_redact_hindi_name():
     assert "[REDACTED]" in redact_pii("श्री राजेश कुमार शर्मा से संपर्क करें")
 
 
-@patch("app.guardrails._llm_hindi_pii", return_value=["श्रीमती सुनीता देवी"])
-def test_redact_hindi_name_female(_mock):
+def test_redact_hindi_name_female():
     assert "[REDACTED]" in redact_pii("श्रीमती सुनीता देवी को भेजें")
 
 
-@patch("app.guardrails._llm_hindi_pii", return_value=["गली नंबर ५, मोहन नगर, दिल्ली"])
-def test_redact_hindi_address(_mock):
+def test_redact_hindi_address():
     assert "[REDACTED]" in redact_pii("गली नंबर ५, मोहन नगर, दिल्ली")
 
 
-@patch("app.guardrails._llm_hindi_pii", return_value=[])
-def test_hindi_no_false_positive(_mock):
+def test_hindi_no_false_positive():
     text = "यह एक सामान्य वाक्य है जिसमें कोई व्यक्तिगत जानकारी नहीं है"
     assert redact_pii(text) == text
+
+
+def test_hindi_rules_take_only_the_personal_part():
+    assert redact_pii("श्री राम कुमार, फोन ९८७६५४३२१० है") == "[REDACTED], फोन [REDACTED] है"

@@ -80,6 +80,7 @@ var rejections = map[string]struct {
 type Limiter interface {
 	Admit(ctx context.Context, apiKey string, now time.Time, estimatedTokens int64) (limits.Decision, error)
 	Settle(ctx context.Context, usage limits.Usage) error
+	Release(ctx context.Context, tenantID, estimatedTokens int64) error
 }
 
 // Upstream sends a request to ai-service.
@@ -181,6 +182,9 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, ev, start, rej.status, rej.code, rej.message)
 		return
 	}
+	// However the request ends, its reservation is given back.
+	var usage *limits.Usage
+	defer func() { h.settle(requestID, decision.TenantID, req.EstimatedTokens, usage) }()
 
 	forward, err := req.ForwardBody()
 	if err != nil {
@@ -225,20 +229,28 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	metrics.Requests.WithLabelValues(strconv.Itoa(resp.StatusCode), code).Inc()
 
 	if resp.StatusCode == http.StatusOK && !cacheHit && result.Usage != nil {
-		usage := limits.Usage{
+		usage = &limits.Usage{
 			TenantID: decision.TenantID, KeyID: decision.KeyID, RequestID: requestID, Model: result.Model,
 			PromptTokens: result.Usage.PromptTokens, CompletionTokens: result.Usage.CompletionTokens,
-			EstimatedTokens: req.EstimatedTokens,
 		}
-		h.RunAsync(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
-			defer cancel()
-			if err := h.Limiter.Settle(ctx, usage); err != nil {
+	}
+}
+
+// settle charges the usage, if there is any, and then releases the reservation. The client does not wait for it.
+func (h *Handler) settle(requestID string, tenantID, reserved int64, usage *limits.Usage) {
+	h.RunAsync(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
+		defer cancel()
+		if usage != nil {
+			if err := h.Limiter.Settle(ctx, *usage); err != nil {
 				metrics.SettleErrors.Inc()
 				h.Log.Error("settlement failed", "request_id", requestID, "error", err)
 			}
-		})
-	}
+		}
+		if err := h.Limiter.Release(ctx, tenantID, reserved); err != nil {
+			h.Log.Warn("reservation not released", "request_id", requestID, "error", err)
+		}
+	})
 }
 
 func (h *Handler) relay(w http.ResponseWriter, resp *http.Response, req *request.ChatRequest) (sse.Result, error) {

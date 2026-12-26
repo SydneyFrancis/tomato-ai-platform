@@ -45,7 +45,7 @@ export default function TeamDetail() {
 
   if (!team || !budget) return err ? <ErrorText>{err}</ErrorText> : <p className="text-gray-400">Loading...</p>;
 
-  const pct = budget.tok_limit > 0 ? Math.min(100, (budget.tok_used / budget.tok_limit) * 100) : 0;
+  const pct = budget.tok_limit > 0 ? Math.min(100, (budget.tok_used / budget.tok_limit) * 100) : 100;
 
   return (
     <div>
@@ -62,7 +62,7 @@ export default function TeamDetail() {
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
         <StatCard label="Tokens used" value={budget.tok_used.toLocaleString()} sub={`of ${budget.tok_limit.toLocaleString()}`} />
-        <StatCard label="Remaining" value={budget.tok_remaining?.toLocaleString() ?? "unlimited"} />
+        <StatCard label="Remaining" value={budget.tok_remaining.toLocaleString()} />
         <StatCard label="Spend" value={formatINR(budget.inr_used_micro)} sub={`limit ${formatINR(budget.inr_limit_micro)}`} />
         <div className="bg-white rounded-lg shadow-sm border p-5 flex flex-col justify-center">
           <p className="text-sm text-gray-500 mb-2">Budget usage</p>

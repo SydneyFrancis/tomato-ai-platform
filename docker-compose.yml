@@ -122,20 +122,23 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2g
+          memory: 3.5g
     command:
       - "--host"
       - "0.0.0.0"
       - "--port"
       - "8787"
       - "--hf-repo"  # downloaded on the first start
-      - "Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M"
+      - "unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
       - "--alias"
-      - "qwen2.5:0.5b"
+      - "qwen3.5:4b"
       - "--ctx-size"
-      - "2048"
+      - "8192"
       - "--threads"
       - "1"
+      - "--no-mmproj"  # text only
+      - "--reasoning-budget"  # answer at once: thinking first would take minutes on one CPU thread
+      - "0"
     healthcheck:  # the check in the image looks at port 8080
       test: ["CMD", "curl", "-f", "http://localhost:8787/health"]
       interval: 15s
@@ -260,10 +263,13 @@ services:
     image: jaegertracing/all-in-one:latest
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
-      QUERY_BASE_PATH: /jaeger
-    ports:
+      MEMORY_MAX_TRACES: "10000"  # kept in memory only, the oldest go first
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    ports:  # no login, so it is not routed publicly
       - "127.0.0.1:16686:16686"
-      - "127.0.0.1:4317:4317"
     restart: unless-stopped
 
   caddy:

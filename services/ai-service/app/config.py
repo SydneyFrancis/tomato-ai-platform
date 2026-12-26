@@ -11,7 +11,7 @@ MODEL_PREFIXES = {
     PROVIDER_OPENAI: ("gpt-4", "gpt-3.5-turbo"),
     PROVIDER_GEMINI: ("gemini-",),
     PROVIDER_GROQ: ("qwen/qwen3", "allam-2", "openai/gpt-oss"),
-    PROVIDER_LLAMACPP: ("qwen2.5",),
+    PROVIDER_LLAMACPP: ("qwen3.5",),
 }
 DEFAULT_MODEL = "gpt-4o-mini"
 # What a cloud provider is asked for when it does not serve the requested model.

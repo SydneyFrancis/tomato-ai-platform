@@ -50,13 +50,13 @@ running from a single `docker compose up`.
 curl http://129.203.53.124/v1/chat/completions \
   -H "Authorization: Bearer sk-1-0b38591e3b6afb03cdb7379f3520896f" \
   -H "Content-Type: application/json" \
-  -d '{"model":"qwen2.5:0.5b","messages":[{"role":"user","content":"Hello"}],"max_tokens":10}'
+  -d '{"model":"gemini-flash-lite-latest","messages":[{"role":"user","content":"Hello"}],"max_tokens":10}'
 
 # Streaming
 curl http://129.203.53.124/v1/chat/completions \
   -H "Authorization: Bearer sk-1-0b38591e3b6afb03cdb7379f3520896f" \
   -H "Content-Type: application/json" \
-  -d '{"model":"qwen2.5:0.5b","messages":[{"role":"user","content":"Count to 3"}],"stream":true,"max_tokens":30}'
+  -d '{"model":"gemini-flash-lite-latest","messages":[{"role":"user","content":"Count to 3"}],"stream":true,"max_tokens":30}'
 ```
 
 ### Run the reference agent
@@ -82,7 +82,7 @@ Status is what answered on the live server on 26 Dec 2026, one request per model
 
 | Provider | Type | Models | Status |
 |----------|------|--------|--------|
-| **llama.cpp** | Self-hosted | qwen2.5:0.5b | Live |
+| **llama.cpp** | Self-hosted | qwen3.5:4b | Live |
 | **Groq** | Cloud (free tier) | qwen/qwen3.8-27b | Live |
 | **Gemini** | Cloud (free tier) | gemini-flash-lite-latest, gemini-flash-latest, gemini-3.5-flash-lite | Live |
 | **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | No valid key on the server: the next provider answers |
@@ -155,10 +155,11 @@ Status is what answered on the live server on 26 Dec 2026, one request per model
 | Service | Language | Port | Responsibility |
 |---------|----------|------|----------------|
 | **Gateway** | Go | 8080 | API key auth, per-key RPM rate limiting, per-team budget admission, SSE relay, async budget settlement, trace emission |
-| **AI Service** | Python 3.12 | 8000 | PII redaction (incl. Hindi), topic guardrails, semantic cache (per-tenant, pgvector), multi-provider routing with circuit breaker, health checks, fallback, A/B experiments, JSON schema validation, async trace consumer (Redis Streams to Postgres) |
+| **AI Service** | Python 3.12 | 8000 | PII redaction (incl. Hindi), topic guardrails, checks on answers and running streams, semantic cache (per-tenant, pgvector), multi-provider routing with circuit breaker, health checks, fallback, A/B experiments, JSON schema validation, async trace consumer (Redis Streams to Postgres), OpenTelemetry export |
 | **Platform** | Python 3.12 | 8001 | JWT session auth, RBAC, team/key/user CRUD, budget management, prompt versioning, eval runner, dashboard analytics, usage ledger, refund agent, cost anomaly detection, audit log |
 | **Admin UI** | React 18 / TS | 3000 | SPA dashboard: real-time metrics (p50/p95/p99 latency, error rate, by-team/provider/model breakdowns), team management, prompt editor, eval harness, prompt playground |
-| **MCP Service** | Python 3.12 | 8002 | Model Context Protocol server with 7 tools (sql_query, list_tables, get_traces, get_analytics, get_eval_results, get_team_stats, get_experiment_metrics), SQL guardrails, read-only DB access |
+| **MCP Service** | Python 3.12 | 8002 | Model Context Protocol server with 8 tools (sql_query, nl_to_sql, list_tables, get_traces, get_analytics, get_eval_results, get_team_stats, get_experiment_metrics), SQL guardrails, read-only DB access |
+| **Jaeger** | v1 all-in-one | 16686 | Shows the OpenTelemetry spans of ai-service, one per request. Only on the server itself, because it has no login |
 
 ### Data Stores
 
@@ -218,7 +219,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=localhost" \
 docker compose up -d --build
 ```
 
-This starts twelve containers: Redis, PostgreSQL (with pgvector), PostgreSQL read replica, schema migration (runs once and exits), mock-provider, llama.cpp, ai-service, platform, gateway, mcp-service, admin-ui, and Caddy. On its first start llama.cpp downloads its model (about 470 MB); until that is done, other providers answer.
+This starts thirteen containers: Redis, PostgreSQL (with pgvector), PostgreSQL read replica, database setup (runs once and exits), mock-provider, llama.cpp, ai-service, platform, gateway, mcp-service, admin-ui, Jaeger, and Caddy. On its first start llama.cpp downloads its model (about 2.7 GB); until that is done, other providers answer.
 
 ### 3. Verify
 
@@ -277,6 +278,7 @@ All configuration is via environment variables. See [`.env.example`](.env.exampl
 | `GEMINI_API_KEY` | No | Google Gemini API key (for `gemini-*` models) |
 | `GROQ_API_KEY` | No | Groq API key (for Groq-hosted models) |
 | `CACHE_ENABLED`, `GUARDRAILS_ENABLED` | No | Turn the semantic cache or the guardrails off (default: `true`) |
+| `OTEL_ENABLED` | No | Send a span for every request to Jaeger (default: `true`) |
 | `AI_WORKERS` | No | ai-service processes (default: `4`). Each has up to 5 database connections; keep the total below `max_connections` |
 | `AGENT_API_KEY` | No | Team API key the refund agent uses to call the gateway. Without it `/api/agent/chat` returns 503 |
 | `PORTAL_ORIGIN` | No | Exact browser address of the admin portal. Changes sent from any other origin get a 403 (default: `http://localhost:3000`) |
@@ -304,7 +306,7 @@ OpenAI-compatible endpoint. Supports `stream: true` and tool/function calling. P
 | `gpt-4*`, `gpt-3.5-turbo*` | OpenAI | gpt-4o, gpt-4o-mini, etc. |
 | `gemini-*` | Gemini | Through its OpenAI-compatible endpoint, like every provider |
 | `qwen/qwen3*`, `allam-2*`, `openai/gpt-oss*` | Groq | Cloud-hosted, free tier |
-| `qwen2.5*` | llama.cpp | Self-hosted, runs in Docker. It has one model, `qwen2.5:0.5b`, whatever name is asked for |
+| `qwen3.5*` | llama.cpp | Self-hosted, runs in Docker. It has one model, Qwen3.5-4B as `qwen3.5:4b`, whatever name is asked for |
 | `auto` | OpenAI | Becomes `gpt-4o-mini`; a team policy other than `default` then picks the provider order |
 | Anything else, including `mock` | `DEFAULT_PROVIDER` | llama.cpp unless changed |
 
@@ -320,9 +322,9 @@ A provider that is used as a fallback gets a model name it serves. The mock prov
 | `invalid_api_key` | 401 | Key missing, not found or revoked |
 | `team_disabled` | 403 | Team is disabled by admin |
 | `rate_limit_rpm` | 429 | Per-key RPM limit exceeded |
-| `budget_tokens` | 429 | Team token budget exhausted, input larger than what is left, or `max_tokens` does not fit under a `hard` policy |
+| `budget_tokens` | 429 | Team token budget exhausted (a limit of 0 means no budget), input larger than what is left, or `max_tokens` does not fit under a `hard` policy |
 | `budget_inr` | 429 | Team INR budget exhausted |
-| `blocked_topic` | 400 | Guardrails rejected the content |
+| `blocked_topic` | 451 | Guardrails rejected the content |
 | `request_too_large` | 413 | Body above 32 MB |
 | `all_providers_failed` | 502 | Every provider returned an error |
 | `upstream_unavailable` | 502 | ai-service unreachable |
@@ -335,7 +337,7 @@ A provider that is used as a fallback gets a model name it serves. The mock prov
 | `X-Request-Id` | Unique request identifier for tracing |
 | `X-Tomato-Gateway-Ms` | Time spent in the gateway before forwarding |
 | `X-Tomato-Provider` | Provider that answered, or `cache` |
-| `X-Tomato-Cache` | `hit` when served from semantic cache |
+| `X-Tomato-Cache` | `hit` when served from semantic cache, else `miss` |
 
 **Request headers (optional):**
 
@@ -399,8 +401,8 @@ Session-based (JWT cookie from `POST /api/auth/login`). Every route and the acce
 | GET | `/api/dashboard/stats` | High-level dashboard stats |
 | GET | `/api/dashboard/traces` | Recent request traces |
 | GET | `/api/dashboard/analytics` | Analytics with p50/p95/p99 latency, error rate, breakdowns |
-| POST | `/api/refunds/scan` | Auto-scan for refundable errors |
-| POST | `/api/refunds/{id}` | Manual refund |
+| POST | `/api/refunds/scan` | Auto-scan for refundable errors (admins only) |
+| POST | `/api/refunds/{id}` | Manual refund (admins only) |
 | GET | `/api/refunds` | Refund log |
 | GET | `/api/refunds/{id}` | Refund log of one team |
 | POST | `/api/agent/chat` | Refund agent: `{"message", "tenant_id"}`. Needs write access to the team; only admins can have it issue refunds. All its model calls share the `trace_id` in the answer |
@@ -423,6 +425,7 @@ Speaks [Model Context Protocol](https://modelcontextprotocol.io/) (JSON-RPC over
 | Tool | Description |
 |------|-------------|
 | `sql_query` | Run read-only SQL against the platform database with guardrails (keyword blocklist, LIMIT enforcement, optional tenant scope) |
+| `nl_to_sql` | Turns a question into SQL with Groq's Qwen model, then runs it with the same guardrails as `sql_query` |
 | `list_tables` | All public tables with their columns |
 | `get_traces` | Fetch recent request traces from Redis Streams with filters (tenant, provider, status, trace_id) |
 | `get_analytics` | p50/p95/p99 latency, error rate, request counts by model and provider |
@@ -470,6 +473,7 @@ Each team is a **tenant** with an auto-assigned numeric ID. Users hold roles per
 | **Pricing** | Per-model pricing in micro-INR/1K tokens, input and output rates |
 | **Prompts** | Create and edit with automatic version incrementing, promote versions, render with variables |
 | **Evals** | Create datasets, run evals across prompt versions and models, view accuracy/latency/token summaries |
+| **Experiments** | Create A/B experiments between two models, pause and activate them |
 | **Playground** | Interactive chat UI with model selector, prompt template picker, variable substitution, proxied completions |
 
 ---
@@ -490,11 +494,11 @@ sleep 5 && docker exec tomato-test-db sh /db/init.sh
 
 | Suite | Command | Needs | Tests | Coverage |
 |-------|---------|-------|-------|----------|
-| ai-service | `python -m pytest tests/ai-service` | nothing | 106 | 98% |
+| ai-service | `python -m pytest tests/ai-service` | nothing | 109 | 98% |
 | platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 153 | 94% |
-| mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 12 | 90% |
+| mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 13 | 91% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |
-| Gateway | `TEST_REDIS_URL=redis://host:port/15 go test -race ./...` | Redis; **empties that database and number 14** | 46 | 87% |
+| Gateway | `TEST_REDIS_URL=redis://host:port/15 go test -race ./...` | Redis; **empties that database and number 14** | 49 | 87% |
 | Mock provider | `go test ./...` | nothing | 13 | 68% |
 | End to end | `python -m pytest tests/e2e_test.py` | the running stack with `TOMATO_TEST_HOOKS=1` | 27 | every public API, 50 parallel requests |
 
@@ -623,10 +627,13 @@ has no framework and runs in a distroless container as nonroot.
 each other. `settle.lua` adds the real usage and, in the same step, writes the charge to the `usage.events` stream. The
 ledger worker saves it in Postgres, once per request id even if it is delivered twice.
 
-### No reservation of budget
+### Reservation of budget
 
-A request is admitted while the team is below its limit. ai-service then counts the input tokens exactly and caps
-`max_tokens` (`soft` policy) or refuses (`hard`). Parallel requests can overshoot a little, at most one answer each.
+`admit.lua` also reserves a rough estimate of the input, so that parallel requests count against each other before any
+of them is charged. `release.lua` gives it back when the request ends, however it ends. Reservations live in their own
+Redis key, which expires after 15 minutes without requests, so a crash of the gateway cannot block a team for good.
+ai-service then counts the input tokens exactly and caps `max_tokens` (`soft` policy) or refuses (`hard`). Parallel
+requests can still overshoot a little, because the length of an answer is not known in advance.
 
 ### Semantic cache: when may two prompts share an answer?
 
@@ -711,7 +718,10 @@ safety net. Redis keys contain the tenant number.
 
 ## Known Limitations
 
-- **Streamed answers** are not redacted or checked against a JSON schema, because the text is already on its way.
+- **Streamed answers** are not redacted or checked against a JSON schema, because the text is already on its way. Harmful text is noticed every 10 chunks and ends the stream, so its first words can get through.
+- **Hindi personal data** is found by rules: phone and Aadhaar numbers, names after a title such as श्री, and addresses. A name without a title is not found.
+- **The self-hosted model** runs on one CPU thread and is slow. It is there so that an answer is possible without any cloud provider.
+- **Database changes**: `db/schema.sql` is applied to an empty database only. Changes to an existing one are made by hand.
 - **A stream that breaks after it started** ends early, without an error event. It is traced as a 500.
 - **Schema repair**: the answer gets one repair attempt. If it is still invalid it is returned with status 200, and it is not cached.
 - **The semantic cache** recognises the same question in slightly different wording, not a real paraphrase. That would need an embedding model plus a second check of the match.

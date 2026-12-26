@@ -26,9 +26,12 @@ const (
 const (
 	apiKeyPrefix   = "apikey:"
 	budgetPrefix   = "bud:"
+	reservedPrefix = "reserved:"
 	secondsPerSlot = 60
 	// Entries kept in usage.events while platform is down.
 	usageStreamLen = 100_000
+	// Reservations a crashed gateway left behind disappear after this time without requests.
+	reservationTTL = 15 * time.Minute
 )
 
 //go:embed admit.lua
@@ -37,9 +40,13 @@ var admitSource string
 //go:embed settle.lua
 var settleSource string
 
+//go:embed release.lua
+var releaseSource string
+
 var (
-	admitScript  = redis.NewScript(admitSource)
-	settleScript = redis.NewScript(settleSource)
+	admitScript   = redis.NewScript(admitSource)
+	settleScript  = redis.NewScript(settleSource)
+	releaseScript = redis.NewScript(releaseSource)
 )
 
 // Decision is the result of admission.
@@ -70,11 +77,11 @@ func HashKey(apiKey string) string {
 }
 
 // Admit checks the key, the rpm limit and the team budget gate.
-// It atomically reserves estimatedTokens so concurrent requests
-// cannot all slip past the budget gate.
+// It atomically reserves estimatedTokens so concurrent requests cannot all
+// slip past the budget gate. After OutcomeOK the caller must Release them.
 func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time, estimatedTokens int64) (Decision, error) {
 	reply, err := admitScript.Run(ctx, l.rdb, []string{apiKeyPrefix + HashKey(apiKey)},
-		now.Unix()/secondsPerSlot, estimatedTokens).StringSlice()
+		now.Unix()/secondsPerSlot, estimatedTokens, int(reservationTTL.Seconds())).StringSlice()
 	if err != nil {
 		return Decision{}, fmt.Errorf("admit: %w", err)
 	}
@@ -108,15 +115,23 @@ type Usage struct {
 	Model            string
 	PromptTokens     int64
 	CompletionTokens int64
-	EstimatedTokens  int64
 }
 
 // Settle adds real usage to the team's budget and to the ledger stream.
 func (l *Limits) Settle(ctx context.Context, u Usage) error {
 	err := settleScript.Run(ctx, l.rdb, []string{budgetPrefix + strconv.FormatInt(u.TenantID, 10)},
-		u.Model, u.PromptTokens, u.CompletionTokens, u.TenantID, u.RequestID, u.KeyID, usageStreamLen, u.EstimatedTokens).Err()
+		u.Model, u.PromptTokens, u.CompletionTokens, u.TenantID, u.RequestID, u.KeyID, usageStreamLen).Err()
 	if err != nil {
 		return fmt.Errorf("settle: %w", err)
+	}
+	return nil
+}
+
+// Release gives back the tokens that Admit reserved for one request.
+func (l *Limits) Release(ctx context.Context, tenantID, estimatedTokens int64) error {
+	key := reservedPrefix + strconv.FormatInt(tenantID, 10)
+	if err := releaseScript.Run(ctx, l.rdb, []string{key}, estimatedTokens).Err(); err != nil {
+		return fmt.Errorf("release: %w", err)
 	}
 	return nil
 }

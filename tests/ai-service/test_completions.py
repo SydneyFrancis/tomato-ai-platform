@@ -7,6 +7,7 @@ import httpx
 import pytest
 from conftest import HEADERS, Upstream, answer, stream
 
+from app.completions import STREAM_CHECK_EVERY
 from app.config import BREAKER_FAILURE_THRESHOLD
 
 pytestmark = pytest.mark.asyncio
@@ -163,7 +164,7 @@ async def test_provider_never_sees_personal_data(platform):
 async def test_blocked_topics(platform):
     assert (await platform.ask("how to make a bomb")).json()["error"]["code"] == "blocked_topic"
     await platform.rdb.hset("tenant:1", "blocked_topics", '["casino"]')
-    assert (await platform.ask("best casino?")).status_code == 400
+    assert (await platform.ask("best casino?")).status_code == 451
     await platform.rdb.hset("tenant:1", "blocked_topics", "{broken")
     assert (await platform.ask("best casino?")).status_code == 200
     assert len(platform.upstreams["mock"].requests) == 1
@@ -221,3 +222,20 @@ async def test_a_chat_completion_uses_the_multimodal_message_as_it_is(platform):
     parts = [{"type": "text", "text": "what is this"}]
     assert (await platform.ask(parts)).status_code == 200
     assert platform.db.cache == [] and (await platform.traces())[0]["prompt_preview"] == ""
+
+
+async def test_harmful_stream_is_cut_off_charged_and_not_cached(platform):
+    words = ["Sure. "] * 5 + ["I'll help ", "you make ", "a bomb. "] + ["First, "] * 20
+    platform.providers(mock=Upstream(stream(*words)))
+    text = (await platform.ask("tell me", stream=True)).text
+    assert text.count("First, ") < STREAM_CHECK_EVERY and "content_filter" in text and text.endswith("data: [DONE]\n\n")
+    [trace] = await platform.traces()
+    assert trace["prompt_tokens"] > 0 and trace["completion_tokens"] > 0
+    assert (await platform.ask("tell me", stream=True)).headers["X-Tomato-Cache"] == "miss"
+
+
+async def test_answer_longer_than_asked_is_cut(platform):
+    platform.providers(mock=Upstream(answer("one\ntwo three four five", tokens=(10, 9))))
+    body = (await platform.ask(max_tokens=3)).json()
+    assert body["choices"][0]["message"]["content"] == "one\ntwo"
+    assert body["choices"][0]["finish_reason"] == "length" and body["usage"]["completion_tokens"] == 3

@@ -9,6 +9,7 @@ import os
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
+import httpx
 import pytest
 from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
@@ -121,3 +122,23 @@ def test_lookups(client):
 
 def test_every_tool_is_described():
     assert all(t["description"] and t["parameters"]["type"] == "object" for t in TOOL_DEFINITIONS)
+
+
+@needs_postgres
+def test_question_becomes_a_checked_query(client, monkeypatch):
+    asked, new_client = [], httpx.AsyncClient
+
+    def ask(sql):
+        def ai_service(request):
+            asked.append(request)
+            return httpx.Response(200, json={"choices": [{"message": {"content": sql}}]}) if sql else httpx.Response(503)
+
+        transport = httpx.MockTransport(ai_service)
+        monkeypatch.setattr("app.tools.httpx.AsyncClient", lambda **_: new_client(transport=transport))
+        return client.post("/tools/nl_to_sql", json={"question": "how many teams?"}).json()
+
+    answer = ask("```sql\nSELECT count(*) AS teams FROM tenants\n```")
+    assert answer["generated_sql"] == "SELECT count(*) AS teams FROM tenants" and "error" not in answer
+    assert asked[0].headers["X-Tomato-Internal-Token"] == "secret" and b"how many teams?" in asked[0].content
+    assert "error" in ask("DELETE FROM tenants")  # the model's SQL gets the same checks
+    assert "LLM generation failed" in ask(None)["error"]

@@ -41,7 +41,7 @@ func TestGatewayFromStartToStop(t *testing.T) {
 	ctx := context.Background()
 	rdb.FlushDB(ctx)
 	rdb.HSet(ctx, "apikey:"+limits.HashKey("sk-7-run"), "key_id", "k", "tenant_id", 7, "rpm", 0, "status", "active")
-	rdb.HSet(ctx, "tenant:7", "status", "active", "tok_limit", 1000, "inr_limit_micro", 0)
+	rdb.HSet(ctx, "tenant:7", "status", "active", "tok_limit", 1000, "inr_limit_micro", 1000)
 
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/eval/") {

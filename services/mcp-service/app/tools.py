@@ -12,12 +12,21 @@ import time
 from collections import Counter
 from typing import Any
 
+import httpx
 import redis.asyncio as aioredis
 import sqlparse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .config import MAX_SQL_ROWS, PLATFORM_TENANT, SQL_BLOCKED_KEYWORDS, TRACE_STREAM_PREFIX
+
+NL_TO_SQL_MODEL = "qwen/qwen3.8-27b"
+NL_TO_SQL_TIMEOUT_SECONDS = 30
+NL_TO_SQL_PROMPT = (
+    "You are a SQL expert. Given the following PostgreSQL schema, convert the user's question "
+    "into a single SELECT query. Return ONLY the SQL query, no explanation.\n\n"
+    "Schema:\n{schema}\n\nQuestion: {question}\n\nSQL:"
+)
 
 SCHEMA_QUERY = text("""
     SELECT table_name, column_name, data_type, is_nullable
@@ -375,51 +384,25 @@ async def get_team_stats(
     return {"team": team}
 
 
-NL_TO_SQL_PROMPT = (
-    "You are a SQL expert. Given the following PostgreSQL schema, convert the user's question "
-    "into a single SELECT query. Return ONLY the SQL query, no explanation.\n\n"
-    "Schema:\n{schema}\n\nQuestion: {question}\n\nSQL:"
-)
-
-
 async def nl_to_sql(
-    sf: async_sessionmaker[AsyncSession],
-    rdb: aioredis.Redis,
-    question: str,
-    tenant_id: int | None = None,
-    gateway_url: str = "http://ai-service:8000",
-    api_key: str | None = None,
+    sf: async_sessionmaker[AsyncSession], ai_service_url: str, internal_token: str, question: str, tenant_id: int | None = None,
 ) -> dict[str, Any]:
-    """Convert natural language to SQL via the platform's own LLM, then execute it."""
-    import httpx
-
-    schema_info = await list_tables(sf)
-    schema_text = "\n".join(
-        f"  {table}: {', '.join(c['column'] + ' ' + c['type'] for c in cols)}"
-        for table, cols in schema_info.get("tables", {}).items()
-    )
-    prompt = NL_TO_SQL_PROMPT.format(schema=schema_text, question=question)
-
-    headers: dict[str, str] = {"Content-Type": "application/json"}
-    if api_key:
-        headers["X-Tomato-Internal-Token"] = api_key
-    body = {
-        "model": "qwen/qwen3.8-27b",
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": 512,
-        "temperature": 0,
-    }
+    """Have a model write the SQL for a question, then run it like any other query, with the same checks."""
+    tables = (await list_tables(sf)).get("tables", {})
+    schema = "\n".join(f"  {name}: {', '.join(c['column'] + ' ' + c['type'] for c in cols)}" for name, cols in tables.items())
+    prompt = NL_TO_SQL_PROMPT.format(schema=schema, question=question)
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(f"{gateway_url}/v1/chat/completions", json=body, headers=headers)
+        async with httpx.AsyncClient(timeout=NL_TO_SQL_TIMEOUT_SECONDS) as client:
+            resp = await client.post(
+                f"{ai_service_url}/v1/chat/completions", headers={"X-Tomato-Internal-Token": internal_token},
+                json={"model": NL_TO_SQL_MODEL, "messages": [{"role": "user", "content": prompt}], "max_tokens": 512, "temperature": 0},
+            )
             resp.raise_for_status()
-            generated_sql = resp.json()["choices"][0]["message"]["content"].strip()
-    except Exception as exc:
+            answer = resp.json()["choices"][0]["message"]["content"]
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
         return {"error": f"LLM generation failed: {exc}", "question": question}
-
-    generated_sql = generated_sql.strip("`").removeprefix("sql\n").removeprefix("sql").strip()
-    result = await sql_query(sf, generated_sql, tenant_id)
-    return {"question": question, "generated_sql": generated_sql, **result}
+    query = answer.strip().strip("`").removeprefix("sql").strip()
+    return {"question": question, "generated_sql": query, **await sql_query(sf, query, tenant_id)}
 
 
 async def get_experiment_metrics(

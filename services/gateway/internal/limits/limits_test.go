@@ -37,7 +37,7 @@ func newLimits(t *testing.T, key, team map[string]any) (*Limits, *redis.Client) 
 		record[name] = value
 	}
 	rdb.HSet(ctx, apiKeyPrefix+HashKey(apiKey), record)
-	settings := map[string]any{"status": "active", "tok_limit": 0, "inr_limit_micro": 0}
+	settings := map[string]any{"status": "active", "tok_limit": 1_000_000, "inr_limit_micro": 1_000_000_000}
 	for name, value := range team {
 		settings[name] = value
 	}
@@ -62,14 +62,15 @@ func TestAdmitOutcomes(t *testing.T) {
 		apiKey          string
 		want            string
 	}{
-		"active key":           {want: OutcomeOK},
-		"unknown key":          {apiKey: "sk-7-other", want: OutcomeInvalidKey},
-		"revoked key":          {key: map[string]any{"status": "revoked"}, want: OutcomeInvalidKey},
-		"disabled team":        {team: map[string]any{"status": "disabled"}, want: OutcomeTeamDisabled},
-		"tokens left":          {team: map[string]any{"tok_limit": 100}, used: map[string]any{"tok_used": 99}, want: OutcomeOK},
-		"tokens used up":       {team: map[string]any{"tok_limit": 100}, used: map[string]any{"tok_used": 100}, want: OutcomeBudgetTokens},
-		"money used up":        {team: map[string]any{"inr_limit_micro": 5}, used: map[string]any{"inr_used_micro": 5}, want: OutcomeBudgetINR},
-		"zero means unlimited": {used: map[string]any{"tok_used": 1_000_000, "inr_used_micro": 1_000_000}, want: OutcomeOK},
+		"active key":      {want: OutcomeOK},
+		"unknown key":     {apiKey: "sk-7-other", want: OutcomeInvalidKey},
+		"revoked key":     {key: map[string]any{"status": "revoked"}, want: OutcomeInvalidKey},
+		"disabled team":   {team: map[string]any{"status": "disabled"}, want: OutcomeTeamDisabled},
+		"tokens left":     {team: map[string]any{"tok_limit": 100}, used: map[string]any{"tok_used": 99}, want: OutcomeOK},
+		"tokens used up":  {team: map[string]any{"tok_limit": 100}, used: map[string]any{"tok_used": 100}, want: OutcomeBudgetTokens},
+		"money used up":   {team: map[string]any{"inr_limit_micro": 5}, used: map[string]any{"inr_used_micro": 5}, want: OutcomeBudgetINR},
+		"no token budget": {team: map[string]any{"tok_limit": 0}, want: OutcomeBudgetTokens},
+		"no money budget": {team: map[string]any{"inr_limit_micro": 0}, want: OutcomeBudgetINR},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l, rdb := newLimits(t, tc.key, tc.team)
@@ -94,6 +95,33 @@ func TestAdmitReturnsWhatAIServiceNeeds(t *testing.T) {
 	if got := admit(t, l, apiKey, time.Now()); got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
+}
+
+func TestReservationsHoldBudgetUntilReleased(t *testing.T) {
+	l, rdb := newLimits(t, nil, map[string]any{"tok_limit": 100})
+	ctx, now := context.Background(), time.Now()
+	reserve := func(want string, remaining int64) {
+		t.Helper()
+		got, err := l.Admit(ctx, apiKey, now, 60)
+		if err != nil || got.Outcome != want || got.RemainingTokens != remaining {
+			t.Fatalf("got %+v (%v), want %s with %d left", got, err, want, remaining)
+		}
+	}
+	reserve(OutcomeOK, 100) // its own estimate is not taken off: ai-service subtracts the exact input
+	reserve(OutcomeOK, 40)
+	reserve(OutcomeBudgetTokens, 0)
+	if ttl := rdb.TTL(ctx, "reserved:7").Val(); ttl <= 0 || ttl > reservationTTL {
+		t.Fatalf("reservations of a crashed gateway would stay: ttl %v", ttl)
+	}
+	for range 3 { // once more than reserved, as after an expiry: must not go below zero
+		if err := l.Release(ctx, tenantID, 60); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left := rdb.Get(ctx, "reserved:7").Val(); left != "0" {
+		t.Fatalf("still reserved: %s", left)
+	}
+	reserve(OutcomeOK, 100)
 }
 
 func TestRateLimitStartsAgainEveryMinute(t *testing.T) {

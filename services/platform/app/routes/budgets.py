@@ -16,7 +16,7 @@ async def get_budget(tenant_id: int, _=Depends(require_team(READ)), store: Store
         "tenant_id": tenant_id,
         "tok_limit": team["tok_limit"],
         "tok_used": team["tok_used"],
-        "tok_remaining": max(0, team["tok_limit"] - team["tok_used"]) if team["tok_limit"] else None,
+        "tok_remaining": max(0, team["tok_limit"] - team["tok_used"]),
         "inr_limit_micro": team["inr_limit_micro"],
         "inr_used_micro": team["inr_used_micro"],
     }

@@ -96,6 +96,7 @@ jobs:
           echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh -o StrictHostKeyChecking=no -i ~/.ssh/deploy_key opc@"$DEPLOY_HOST" <<'REMOTE'
+            set -e
             cd /home/opc/tomato-ai-platform
             git pull origin develop
             docker compose build --parallel

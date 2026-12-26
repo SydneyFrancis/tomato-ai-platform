@@ -244,7 +244,7 @@ export interface Budget {
   tenant_id: number;
   tok_limit: number;
   tok_used: number;
-  tok_remaining: number | null;
+  tok_remaining: number;
   inr_limit_micro: number;
   inr_used_micro: number;
 }

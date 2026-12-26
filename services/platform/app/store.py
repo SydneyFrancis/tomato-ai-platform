@@ -19,6 +19,7 @@ from sqlalchemy import ColumnElement, Select, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
+from .config import DEFAULT_INR_LIMIT, DEFAULT_TOK_LIMIT, MICRO_INR
 from .database import TenantSessions
 from .models import (
     AbExperiment, ApiKey, Budget, Dataset, DatasetCase, EvalResult, EvalRun, MockOrder, ModelPrice,
@@ -157,7 +158,7 @@ class Store:
     # ── Tenants ───────────────────────────────────────────────────────
 
     async def create_team(
-        self, name: str = "", tok_limit: int = 0, inr_limit_micro: int = 0,
+        self, name: str = "", tok_limit: int = DEFAULT_TOK_LIMIT, inr_limit_micro: int = DEFAULT_INR_LIMIT * MICRO_INR,
         routing_policy: str = "default", budget_policy: str = "soft",
     ) -> dict:
         async with self.Session(PLATFORM) as session:
