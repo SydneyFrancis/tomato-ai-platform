@@ -170,7 +170,7 @@ def test_money_budget(new_team, admin, rdb):
 def test_requests_per_minute(new_team):
     _, key = new_team(rpm=2)
     assert [chat(key).status_code for _ in range(2)] == [200, 200]
-    *_, resp = [chat(key) for _ in range(3)]  # the limit is per clock minute, and a new one may just have begun
+    resp = chat(key)
     assert error_of(resp) == (429, "rate_limit_rpm") and "Retry-After" in resp.headers
 
 

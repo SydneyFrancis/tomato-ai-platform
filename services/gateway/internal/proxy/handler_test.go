@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/tomato-ai/platform/services/gateway/internal/config"
 	"github.com/tomato-ai/platform/services/gateway/internal/limits"
@@ -36,7 +35,7 @@ type fakeLimiter struct {
 	reserved int64 // what is still held after the requests
 }
 
-func (f *fakeLimiter) Admit(_ context.Context, _ string, _ time.Time, estimated int64) (limits.Decision, error) {
+func (f *fakeLimiter) Admit(_ context.Context, _ string, estimated int64) (limits.Decision, error) {
 	if f.err == nil && f.decision.Outcome == limits.OutcomeOK {
 		f.reserved += estimated
 	}

@@ -218,10 +218,12 @@ async def test_requests_work_without_postgres(platform, monkeypatch, trouble):
         assert text_of(await asyncio.wait_for(platform.ask(stream=streamed, settle=False), 5)) == "up"
 
 
-async def test_a_chat_completion_uses_the_multimodal_message_as_it_is(platform):
-    parts = [{"type": "text", "text": "what is this"}]
-    assert (await platform.ask(parts)).status_code == 200
-    assert platform.db.cache == [] and (await platform.traces())[0]["prompt_preview"] == ""
+async def test_a_message_in_parts_is_redacted_and_not_cached(platform):
+    upstream = Upstream(answer("a cat"))
+    platform.providers(mock=upstream)
+    assert (await platform.ask([{"type": "text", "text": "whose number is 9876543210"}])).status_code == 200
+    assert upstream.requests[0]["messages"][0]["content"] == [{"type": "text", "text": "whose number is [REDACTED]"}]
+    assert platform.db.cache == [] and (await platform.traces())[0]["prompt_preview"] == "whose number is [REDACTED]"
 
 
 async def test_harmful_stream_is_cut_off_charged_and_not_cached(platform):

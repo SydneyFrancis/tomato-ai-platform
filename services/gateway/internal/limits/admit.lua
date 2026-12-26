@@ -4,10 +4,11 @@
 -- in ai-service. The gateway releases the reservation when the request ends.
 -- A limit of 0 means no budget: every request is refused.
 -- KEYS[1] apikey:{sha256(api_key)}
--- ARGV[1] current epoch minute
+-- ARGV[1] length of the rate limit window in seconds. It starts with a key's first request.
 -- ARGV[2] estimated tokens for this request (reservation)
 -- ARGV[3] seconds after which reservations expire when no request comes in
--- Returns {outcome, key_id, tenant_id, remaining_tokens, routing_policy, budget_policy}
+-- Returns {outcome, key_id, tenant_id, remaining_tokens, routing_policy, budget_policy}.
+-- With rate_limit_rpm the fourth value is the seconds until the window ends.
 
 local key = redis.call('HMGET', KEYS[1], 'key_id', 'tenant_id', 'rpm', 'status')
 local key_id, tenant_id = key[1], key[2]
@@ -27,13 +28,13 @@ local budget_policy = team[5] or 'soft'
 
 local rpm = tonumber(key[3]) or 0
 if rpm > 0 then
-  local rl_key = 'rl:' .. tenant_id .. ':' .. key_id .. ':' .. ARGV[1]
+  local rl_key = 'rl:' .. tenant_id .. ':' .. key_id
   local count = redis.call('INCR', rl_key)
   if count == 1 then
-    redis.call('EXPIRE', rl_key, 120)
+    redis.call('EXPIRE', rl_key, ARGV[1])
   end
   if count > rpm then
-    return {'rate_limit_rpm', key_id, tenant_id, '0', '', ''}
+    return {'rate_limit_rpm', key_id, tenant_id, tostring(math.max(1, redis.call('TTL', rl_key))), '', ''}
   end
 end
 

@@ -376,9 +376,8 @@ def _enforce_max_tokens(answer: dict, max_tokens: int | None) -> None:
 
 
 def _prompt_preview(messages: list[dict]) -> str:
-    """The start of the last user message that is plain text."""
+    """The start of the last user message."""
     for msg in reversed(messages):
-        content = msg.get("content", "")
-        if msg.get("role") == "user" and isinstance(content, str):
-            return content[:TRACE_PREVIEW_CHARS]
+        if msg.get("role") == "user":
+            return guardrails.text_of(msg)[:TRACE_PREVIEW_CHARS]
     return ""

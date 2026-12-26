@@ -470,7 +470,7 @@ sleep 5 && docker exec tomato-test-db sh /db/init.sh
 
 | Suite | Command | Needs | Tests | Coverage |
 |-------|---------|-------|-------|----------|
-| ai-service | `python -m pytest tests/ai-service` | nothing | 113 | 98% |
+| ai-service | `python -m pytest tests/ai-service` | nothing | 137 | 98% |
 | platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 163 | 95% |
 | mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 15 | 92% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |
@@ -607,7 +607,7 @@ docker compose up -d
 - **A stream that breaks after it started** ends early, without an error event. It is traced as a 500.
 - **Schema repair**: the answer gets one repair attempt. If it is still invalid it is returned with status 200, and it is not cached.
 - **The semantic cache** recognises the same question in slightly different wording, not a real paraphrase. That would need an embedding model plus a second check of the match.
-- **Rate limits** count per clock minute, so a key can use two minutes' worth around the turn of a minute.
+- **Rate limits** count per minute, which starts with a key's first request. Around the end of that minute a key can use up to two minutes' worth.
 - **Playground** requests run as the team but do not use its budget or rate limit.
 - **Traces** in Postgres are kept forever.
 - **Backups** are on the same server as the database. They help against a mistake, not against losing the server.

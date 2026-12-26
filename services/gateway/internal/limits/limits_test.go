@@ -47,9 +47,9 @@ func newLimits(t *testing.T, key, team map[string]any) (*Limits, *redis.Client) 
 	return New(rdb), rdb
 }
 
-func admit(t *testing.T, l *Limits, key string, now time.Time) Decision {
+func admit(t *testing.T, l *Limits, key string) Decision {
 	t.Helper()
-	d, err := l.Admit(context.Background(), key, now, 0)
+	d, err := l.Admit(context.Background(), key, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestAdmitOutcomes(t *testing.T) {
 			if key == "" {
 				key = apiKey
 			}
-			if got := admit(t, l, key, time.Now()); got.Outcome != tc.want {
+			if got := admit(t, l, key); got.Outcome != tc.want {
 				t.Fatalf("outcome = %s, want %s", got.Outcome, tc.want)
 			}
 		})
@@ -92,17 +92,17 @@ func TestAdmitReturnsWhatAIServiceNeeds(t *testing.T) {
 	l, rdb := newLimits(t, nil, map[string]any{"tok_limit": 100, "routing_policy": "cheapest", "budget_policy": "hard"})
 	rdb.HSet(context.Background(), "bud:7", "tok_used", 40)
 	want := Decision{Outcome: OutcomeOK, KeyID: "key_1", TenantID: tenantID, RemainingTokens: 60, RoutingPolicy: "cheapest", BudgetPolicy: "hard"}
-	if got := admit(t, l, apiKey, time.Now()); got != want {
+	if got := admit(t, l, apiKey); got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
 
 func TestReservationsHoldBudgetUntilReleased(t *testing.T) {
 	l, rdb := newLimits(t, nil, map[string]any{"tok_limit": 100})
-	ctx, now := context.Background(), time.Now()
+	ctx := context.Background()
 	reserve := func(want string, remaining int64) {
 		t.Helper()
-		got, err := l.Admit(ctx, apiKey, now, 60)
+		got, err := l.Admit(ctx, apiKey, 60)
 		if err != nil || got.Outcome != want || got.RemainingTokens != remaining {
 			t.Fatalf("got %+v (%v), want %s with %d left", got, err, want, remaining)
 		}
@@ -124,20 +124,24 @@ func TestReservationsHoldBudgetUntilReleased(t *testing.T) {
 	reserve(OutcomeOK, 100)
 }
 
-func TestRateLimitStartsAgainEveryMinute(t *testing.T) {
-	l, _ := newLimits(t, map[string]any{"rpm": 2}, nil)
-	now := time.Unix(1_800_000_015, 0)
+func TestRateLimitWindowStartsWithTheFirstRequest(t *testing.T) {
+	l, rdb := newLimits(t, map[string]any{"rpm": 2}, nil)
+	ctx, window := context.Background(), "rl:7:key_1"
 	for i, want := range []string{OutcomeOK, OutcomeOK, OutcomeRateLimit} {
-		got := admit(t, l, apiKey, now)
-		if got.Outcome != want {
+		if got := admit(t, l, apiKey); got.Outcome != want {
 			t.Fatalf("request %d: %s, want %s", i+1, got.Outcome, want)
 		}
-		if want == OutcomeRateLimit && got.RetryAfter != 45 {
-			t.Fatalf("retry after %d, want 45", got.RetryAfter)
-		}
 	}
-	if got := admit(t, l, apiKey, now.Add(time.Minute)); got.Outcome != OutcomeOK {
-		t.Fatalf("next minute: %s", got.Outcome)
+	rdb.Expire(ctx, window, 45*time.Second)
+	if got := admit(t, l, apiKey); got.RetryAfter < 44 || got.RetryAfter > 45 || got.RemainingTokens != 0 {
+		t.Fatalf("got %+v, want to retry after 45 s", got)
+	}
+	rdb.Del(ctx, window) // as when it expires
+	if got := admit(t, l, apiKey); got.Outcome != OutcomeOK {
+		t.Fatalf("next window: %s", got.Outcome)
+	}
+	if ttl := rdb.TTL(ctx, window).Val(); ttl <= 0 || ttl > rateWindow {
+		t.Fatalf("the window would not end: ttl %v", ttl)
 	}
 }
 

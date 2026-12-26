@@ -27,7 +27,7 @@ const (
 	apiKeyPrefix   = "apikey:"
 	budgetPrefix   = "bud:"
 	reservedPrefix = "reserved:"
-	secondsPerSlot = 60
+	rateWindow     = time.Minute
 	// Entries kept in usage.events while platform is down.
 	usageStreamLen = 100_000
 	// Reservations a crashed gateway left behind disappear after this time without requests.
@@ -79,9 +79,9 @@ func HashKey(apiKey string) string {
 // Admit checks the key, the rpm limit and the team budget gate.
 // It atomically reserves estimatedTokens so concurrent requests cannot all
 // slip past the budget gate. After OutcomeOK the caller must Release them.
-func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time, estimatedTokens int64) (Decision, error) {
+func (l *Limits) Admit(ctx context.Context, apiKey string, estimatedTokens int64) (Decision, error) {
 	reply, err := admitScript.Run(ctx, l.rdb, []string{apiKeyPrefix + HashKey(apiKey)},
-		now.Unix()/secondsPerSlot, estimatedTokens, int(reservationTTL.Seconds())).StringSlice()
+		int(rateWindow.Seconds()), estimatedTokens, int(reservationTTL.Seconds())).StringSlice()
 	if err != nil {
 		return Decision{}, fmt.Errorf("admit: %w", err)
 	}
@@ -92,17 +92,12 @@ func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time, estima
 	if err != nil {
 		return Decision{}, fmt.Errorf("admit: tenant_id is not a number: %w", err)
 	}
-	remaining, _ := strconv.ParseInt(reply[3], 10, 64)
-	d := Decision{
-		Outcome:         reply[0],
-		KeyID:           reply[1],
-		TenantID:        tenantID,
-		RemainingTokens: remaining,
-		RoutingPolicy:   reply[4],
-		BudgetPolicy:    reply[5],
-	}
+	number, _ := strconv.ParseInt(reply[3], 10, 64)
+	d := Decision{Outcome: reply[0], KeyID: reply[1], TenantID: tenantID, RoutingPolicy: reply[4], BudgetPolicy: reply[5]}
 	if d.Outcome == OutcomeRateLimit {
-		d.RetryAfter = secondsPerSlot - int(now.Unix()%secondsPerSlot)
+		d.RetryAfter = int(number)
+	} else {
+		d.RemainingTokens = number
 	}
 	return d, nil
 }

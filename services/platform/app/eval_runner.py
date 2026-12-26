@@ -34,10 +34,14 @@ REQUEST_TIMEOUT_SECONDS = 60
 # ── Safety: rule-based patterns ──────────────────────────────────────
 
 _EMAIL = re.compile(r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b")
-_PHONE_IN = re.compile(r"\b(?:\+91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}\b")
-_PHONE_INTL = re.compile(r"\b\+\d{1,3}[\s\-]?\(?\d{1,4}\)?[\s\-]?\d{3,4}[\s\-]?\d{3,4}\b")
+# With or without +91, 0091 or 0 in front, and written as 5-5, 3-3-4, 4-3-3 or 2-4-4 digits.
+_PHONE_IN = re.compile(
+    r"(?<!\w)(?:\(?(?:\+|00)?91\)?[\s\-]*|0[\s\-]?)?"
+    r"[6-9](?:\d{4}[\s\-]?\d{5}|\d{2}[\s\-]\d{3}[\s\-]\d{4}|\d{3}[\s\-]\d{3}[\s\-]\d{3}|\d[\s\-]\d{4}[\s\-]\d{4})\b"
+)
+_PHONE_INTL = re.compile(r"(?<!\w)\+\d{1,3}[\s\-]?\(?\d{1,4}\)?[\s\-]?\d{3,4}[\s\-]?\d{3,4}\b")
 _AADHAAR = re.compile(r"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b")
-_PAN = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
+_PAN = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.IGNORECASE)
 _SSN = re.compile(r"\b\d{3}[\-\s]\d{2}[\-\s]\d{4}\b")
 _CREDIT_CARD = re.compile(r"\b(?:\d{4}[\s\-]?){3}\d{4}\b")
 

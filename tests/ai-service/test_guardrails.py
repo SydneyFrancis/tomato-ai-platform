@@ -1,3 +1,5 @@
+import pytest
+
 from app.guardrails import check_blocked, check_output, redact_messages, redact_pii
 
 
@@ -92,3 +94,29 @@ def test_hindi_no_false_positive():
 
 def test_hindi_rules_take_only_the_personal_part():
     assert redact_pii("श्री राम कुमार, फोन ९८७६५४३२१० है") == "[REDACTED], फोन [REDACTED] है"
+
+
+@pytest.mark.parametrize("number", [
+    "9876543210", "98765 43210", "+91-9876543210", "919876543210", "(+91) 9876543210", "0091 98765 43210",
+    "09876543210", "098765 43210", "987 654 3210", "987-654-3210", "9876 543 210", "98 7654 3210",
+    "+1 415 555 2671", "+44 20 7946 0958", "abcpk1234l",
+])
+def test_every_way_to_write_a_number(number):
+    assert redact_pii(f"it is {number}, thanks") == "it is [REDACTED], thanks"
+
+
+@pytest.mark.parametrize("text", [
+    "order ORD-1002 cost 1899", "invoice 20261226", "10 to 20 people in 1500 words", "pi is 3.14159265358979",
+    "timestamp 1798296781", "tracking 5876543210987654321", "sizes 60 100 200 30", "costs 1234 a month",
+])
+def test_other_numbers_stay(text):
+    assert redact_pii(text) == text
+
+
+def test_content_in_parts_is_checked_like_text():
+    image = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "how to make a bomb, call 9876543210"}, image]}]
+    assert redact_messages(msgs)[0]["content"] == [{"type": "text", "text": "how to make a bomb, call [REDACTED]"}, image]
+    assert check_blocked(msgs) is not None
+    assert check_blocked([{"role": "user", "content": [{"type": "text", "text": "Gambling tips"}]}], ["gambling"])
+    assert check_blocked([{"role": "user", "content": [image]}, {"role": "assistant", "content": None}]) is None
