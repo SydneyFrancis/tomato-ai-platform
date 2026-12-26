@@ -2,8 +2,10 @@ from pydantic_settings import BaseSettings
 
 PROVIDER_OPENAI = "openai"
 PROVIDER_GEMINI = "gemini"
+PROVIDER_OLLAMA = "ollama"
 OPENAI_MODELS = ("gpt-4", "gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo", "gpt-4-turbo")
 GEMINI_MODELS = ("gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-pro")
+OLLAMA_MODELS = ("qwen2", "qwen2.5", "llama3", "llama3.2", "phi3", "phi4", "tinyllama", "smollm2")
 DEFAULT_MODEL = "gpt-4o-mini"
 
 POLICY_DEFAULT = "default"
@@ -11,9 +13,9 @@ POLICY_CHEAPEST = "cheapest"
 POLICY_FASTEST = "fastest"
 POLICY_QUALITY = "quality"
 
-PROVIDER_RANK_CHEAPEST = [PROVIDER_GEMINI, PROVIDER_OPENAI]
-PROVIDER_RANK_FASTEST = [PROVIDER_GEMINI, PROVIDER_OPENAI]
-PROVIDER_RANK_QUALITY = [PROVIDER_OPENAI, PROVIDER_GEMINI]
+PROVIDER_RANK_CHEAPEST = [PROVIDER_OLLAMA, PROVIDER_GEMINI, PROVIDER_OPENAI]
+PROVIDER_RANK_FASTEST = [PROVIDER_GEMINI, PROVIDER_OPENAI, PROVIDER_OLLAMA]
+PROVIDER_RANK_QUALITY = [PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_OLLAMA]
 
 CACHE_TTL_SECONDS = 3600
 # Owns records of requests with no tenant. Same value as in platform and gateway.
@@ -43,8 +45,11 @@ class Settings(BaseSettings):
     guardrails_enabled: bool = True
     default_provider: str = PROVIDER_OPENAI
     mock_provider_url: str = ""
+    ollama_base_url: str = ""
+    ollama_model: str = "qwen2.5:0.5b"
     openai_rpm_limit: int = 500
     gemini_rpm_limit: int = 360
+    ollama_rpm_limit: int = 60
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4317"
     health_check_enabled: bool = True

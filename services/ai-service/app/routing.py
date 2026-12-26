@@ -6,11 +6,13 @@ from typing import Any
 from .config import (
     DEFAULT_MODEL,
     GEMINI_MODELS,
+    OLLAMA_MODELS,
     OPENAI_MODELS,
     POLICY_CHEAPEST,
     POLICY_FASTEST,
     POLICY_QUALITY,
     PROVIDER_GEMINI,
+    PROVIDER_OLLAMA,
     PROVIDER_OPENAI,
     PROVIDER_RANK_CHEAPEST,
     PROVIDER_RANK_FASTEST,
@@ -51,6 +53,8 @@ class Router:
             return PROVIDER_OPENAI
         if any(lower.startswith(m) for m in GEMINI_MODELS):
             return PROVIDER_GEMINI
+        if any(lower.startswith(m) for m in OLLAMA_MODELS):
+            return PROVIDER_OLLAMA
         return self._default
 
     def _policy_order(self, model: str, policy: str) -> list[str]:

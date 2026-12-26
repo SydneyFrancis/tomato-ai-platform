@@ -32,9 +32,10 @@ async def eval_create_team(request: Request, store: Store = Depends(get_store)):
 @router.get("/providers")
 async def eval_providers():
     return {
-        "providers": ["openai", "gemini", "mock"],
+        "providers": ["openai", "gemini", "ollama", "mock"],
         "models": {
             "openai": ["gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo"],
             "gemini": ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash"],
+            "ollama": ["qwen2.5:0.5b"],
         },
     }

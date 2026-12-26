@@ -105,6 +105,24 @@ services:
       MOCK_TOKEN_MS: ${MOCK_TOKEN_MS:-10}
     restart: unless-stopped
 
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    deploy:
+      resources:
+        limits:
+          memory: 3g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:11434/api/tags || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
   ai-service:
     build: ./services/ai-service
     ports:
@@ -116,7 +134,9 @@ services:
       TOMATO_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       TOMATO_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       TOMATO_MOCK_PROVIDER_URL: http://mock-provider:9000
-      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-mock}
+      TOMATO_OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434/v1}
+      TOMATO_OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:0.5b}
+      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-ollama}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
       TOMATO_CACHE_ENABLED: ${CACHE_ENABLED:-true}
       TOMATO_GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
@@ -128,6 +148,8 @@ services:
         condition: service_completed_successfully
       mock-provider:
         condition: service_started
+      ollama:
+        condition: service_healthy
     restart: unless-stopped
 
   platform:
@@ -221,3 +243,4 @@ volumes:
   redis-data:
   postgres-data:
   postgres-readonly-data:
+  ollama-data:
