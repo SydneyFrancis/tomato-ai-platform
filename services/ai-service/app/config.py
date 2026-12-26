@@ -7,7 +7,7 @@ PROVIDER_LLAMACPP = "llamacpp"
 PROVIDER_OLLAMA = "ollama"
 OPENAI_MODELS = ("gpt-4", "gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo", "gpt-4-turbo")
 GEMINI_MODELS = ("gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-pro")
-GROQ_MODELS = ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "gemma2-9b-it", "mixtral-8x7b-32768")
+GROQ_MODELS = ("qwen/qwen3", "allam-2", "openai/gpt-oss")
 OLLAMA_MODELS = ("qwen2", "qwen2.5", "llama3", "llama3.2", "phi3", "phi4", "tinyllama", "smollm2")
 DEFAULT_MODEL = "gpt-4o-mini"
 
@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     mock_provider_url: str = ""
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    groq_model: str = "llama-3.1-8b-instant"
+    groq_model: str = "qwen/qwen3.8-27b"
     ollama_base_url: str = ""
     ollama_model: str = "qwen2.5:0.5b"
     openai_rpm_limit: int = 500

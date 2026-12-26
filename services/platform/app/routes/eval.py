@@ -36,7 +36,7 @@ async def eval_providers():
         "models": {
             "openai": ["gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo"],
             "gemini": ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash"],
-            "groq": ["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "gemma2-9b-it"],
+            "groq": ["qwen/qwen3.8-27b", "allam-2-7b", "openai/gpt-oss-20b"],
             "llamacpp": ["qwen2.5-llamacpp"],
             "ollama": ["qwen2.5:0.5b", "qwen2.5:3b"],
         },
