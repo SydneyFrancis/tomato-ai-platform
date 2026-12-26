@@ -123,6 +123,40 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  llamacpp:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ollama-data:/data:ro
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    command:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8787"
+      - "--model"
+      - "/data/models/blobs/sha256-c5396e06af294bd101b30dce59131a76d2b773e76950acc870eda801d3ab0515"
+      - "--alias"
+      - "qwen2.5-llamacpp"
+      - "--ctx-size"
+      - "2048"
+      - "--threads"
+      - "1"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8787/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
   ai-service:
     build: ./services/ai-service
     ports:
@@ -133,7 +167,10 @@ services:
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       TOMATO_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       TOMATO_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TOMATO_GROQ_API_KEY: ${GROQ_API_KEY:-}
+      TOMATO_GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
       TOMATO_MOCK_PROVIDER_URL: http://mock-provider:9000
+      TOMATO_LLAMACPP_BASE_URL: ${LLAMACPP_BASE_URL:-http://llamacpp:8787/v1}
       TOMATO_OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434/v1}
       TOMATO_OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:0.5b}
       TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-ollama}
@@ -149,6 +186,8 @@ services:
       mock-provider:
         condition: service_started
       ollama:
+        condition: service_healthy
+      llamacpp:
         condition: service_healthy
     restart: unless-stopped
 

@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings
 PROVIDER_OPENAI = "openai"
 PROVIDER_GEMINI = "gemini"
 PROVIDER_GROQ = "groq"
+PROVIDER_LLAMACPP = "llamacpp"
 PROVIDER_OLLAMA = "ollama"
 OPENAI_MODELS = ("gpt-4", "gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo", "gpt-4-turbo")
 GEMINI_MODELS = ("gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-pro")
@@ -15,9 +16,9 @@ POLICY_CHEAPEST = "cheapest"
 POLICY_FASTEST = "fastest"
 POLICY_QUALITY = "quality"
 
-PROVIDER_RANK_CHEAPEST = [PROVIDER_OLLAMA, PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI]
-PROVIDER_RANK_FASTEST = [PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI, PROVIDER_OLLAMA]
-PROVIDER_RANK_QUALITY = [PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_OLLAMA]
+PROVIDER_RANK_CHEAPEST = [PROVIDER_LLAMACPP, PROVIDER_OLLAMA, PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI]
+PROVIDER_RANK_FASTEST = [PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI, PROVIDER_OLLAMA, PROVIDER_LLAMACPP]
+PROVIDER_RANK_QUALITY = [PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_OLLAMA, PROVIDER_LLAMACPP]
 
 CACHE_TTL_SECONDS = 3600
 # Owns records of requests with no tenant. Same value as in platform and gateway.
@@ -54,7 +55,10 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:0.5b"
     openai_rpm_limit: int = 500
     gemini_rpm_limit: int = 360
+    llamacpp_base_url: str = ""
+    llamacpp_model: str = "qwen2.5-llamacpp"
     groq_rpm_limit: int = 30
+    llamacpp_rpm_limit: int = 30
     ollama_rpm_limit: int = 60
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4317"
