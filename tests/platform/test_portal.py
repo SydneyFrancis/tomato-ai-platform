@@ -29,6 +29,7 @@ from app.create_demo import DEMO_EMAIL, DEMO_INR_LIMIT_MICRO, create_demo
 from app.database import create_engine as real_create_engine, create_session_factory
 from app.main import app
 from app.redis_keys import PLATFORM, key
+from app.stores.keys import hash_key
 
 TEST_POSTGRES = os.getenv("TEST_POSTGRES", "")
 PG_DSN = f"postgresql://tomato_platform:localdev@{TEST_POSTGRES}/tomato"
@@ -756,3 +757,35 @@ def test_a_session_covers_one_tenant(admin):
 
     for tenant, visible in ((SEARCH, {SEARCH}), (ADS, {ADS}), (PLATFORM, {SEARCH, ADS})):
         assert run(admin, tenants_seen, tenant) == [visible, visible]
+
+
+def test_playground_is_limited_and_charged_as_the_team(two_tenants):
+    seen = []
+
+    def gateway(request):
+        seen.append(request)
+        return reply
+
+    client = partial(httpx.AsyncClient, transport=httpx.MockTransport(gateway))
+    with patch("app.routes.playground.httpx.AsyncClient", client):
+        def ask():
+            return two_tenants.post("/api/playground/completions", json={"messages": [{"role": "user", "content": "hi"}]})
+
+        reply = httpx.Response(200, json={"choices": []})
+        assert ask().json() == {"choices": []} and ask().status_code == 200
+        assert json.loads(seen[0].content)["model"] == "auto"
+        [team] = [t["tenant_id"] for t in two_tenants.get("/api/teams").json()]
+        api_key = seen[0].headers["Authorization"].removeprefix("Bearer ")
+        assert api_key.startswith(f"sk-{team}-") and seen[1].headers["Authorization"] == seen[0].headers["Authorization"]
+        cached = run(two_tenants, app.state.services.keys.r.hgetall, f"apikey:{hash_key(api_key)}")
+        assert (cached["tenant_id"], cached["status"]) == (str(team), "active")
+        assert [k["key_id"] for k in two_tenants.get(f"/api/teams/{team}/keys").json()].count("playground") == 1
+        for refusal in (httpx.Response(429, json={"error": {"message": "slow down"}}), httpx.Response(429, text="slow down")):
+            reply = refusal
+            resp = ask()
+            assert (resp.status_code, resp.json()["detail"]) == (429, "slow down")
+
+
+def test_playground_needs_a_team(admin):
+    admin.post("/api/auth/switch", json={"tenant_id": PLATFORM})
+    assert admin.post("/api/playground/completions", json={"messages": []}).status_code == 400

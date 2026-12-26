@@ -1,5 +1,6 @@
 #!/bin/sh
-# Create the service logins and apply the schema. Safe to run again.
+# Create the service logins, apply the schema to an empty database, then every migration that is new.
+# Safe to run again. A change of the schema is a new file in migrations/, numbered in order.
 # Needs DATABASE_ADMIN_URL, PLATFORM_DB_PASSWORD, AI_DB_PASSWORD, READONLY_DB_PASSWORD and REPLICATOR_PASSWORD.
 set -eu
 : "${DATABASE_ADMIN_URL:?}" "${PLATFORM_DB_PASSWORD:?}" "${AI_DB_PASSWORD:?}" "${READONLY_DB_PASSWORD:?}" "${REPLICATOR_PASSWORD:?}"
@@ -27,3 +28,13 @@ else
   run --single-transaction -f schema.sql
   echo "schema applied"
 fi
+
+run -c "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"
+for file in migrations/*.sql; do
+  name=$(basename "$file" .sql)
+  if [ -z "$(run -c "SELECT 1 FROM schema_migrations WHERE name = '$name'")" ]; then
+    # In one transaction with its entry, so that a failed migration leaves nothing behind.
+    run --single-transaction -f "$file" -c "INSERT INTO schema_migrations (name) VALUES ('$name')"
+    echo "migration $name applied"
+  fi
+done

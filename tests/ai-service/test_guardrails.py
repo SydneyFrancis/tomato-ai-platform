@@ -120,3 +120,16 @@ def test_content_in_parts_is_checked_like_text():
     assert check_blocked(msgs) is not None
     assert check_blocked([{"role": "user", "content": [{"type": "text", "text": "Gambling tips"}]}], ["gambling"])
     assert check_blocked([{"role": "user", "content": [image]}, {"role": "assistant", "content": None}]) is None
+
+
+@pytest.mark.parametrize("text,left", [
+    ("मेरा नाम राजेश है", "मेरा नाम [REDACTED] है"), ("नाम: सुनीता देवी, शहर पुणे", "नाम: [REDACTED], शहर पुणे"),
+    ("कृपया राजेश शर्मा को फोन करें", "कृपया [REDACTED] को फोन करें"), ("अमित कुमार गुप्ता का ऑर्डर", "[REDACTED] का ऑर्डर"),
+])
+def test_hindi_names_without_a_title(text, left):
+    assert redact_pii(text) == left
+
+
+@pytest.mark.parametrize("text", ["आपका नाम क्या है?", "मेरा ऑर्डर कहाँ है", "रिफंड की नीति क्या है", "नाम और पता लिखें", "मौसम अच्छा है"])
+def test_other_hindi_text_stays(text):
+    assert redact_pii(text) == text

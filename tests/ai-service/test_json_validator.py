@@ -1,105 +1,47 @@
-from app.json_validator import validate_json_output, build_repair_messages
+import pytest
+
+from app.json_validator import build_repair_messages, schema_problem, validate_json_output
+
+PERSON = {
+    "type": "object", "required": ["name"], "additionalProperties": False,
+    "properties": {
+        "name": {"type": "string"}, "age": {"type": ["integer", "null"], "minimum": 0},
+        "color": {"enum": ["red", "blue"]}, "tags": {"type": "array", "items": {"type": "string"}},
+        "home": {"$ref": "#/$defs/place"}, "id": {"anyOf": [{"type": "integer"}, {"type": "string"}]},
+    },
+    "$defs": {"place": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}},
+}
 
 
-def test_valid_object():
-    schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
-    assert validate_json_output('{"name": "Alice"}', schema) == []
+@pytest.mark.parametrize("content", [
+    '{"name": "Asha"}', '{"name": "Asha", "age": null}', '{"name": "Asha", "age": 30, "color": "red", "tags": ["a"]}',
+    '{"name": "Asha", "home": {"city": "Pune"}, "id": "x"}',
+])
+def test_valid(content):
+    assert validate_json_output(content, PERSON) == []
 
 
-def test_missing_required_field():
-    schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
-    errors = validate_json_output('{}', schema)
-    assert any("required" in e for e in errors)
+@pytest.mark.parametrize("content,where", [
+    ("not json", "Invalid JSON"), ("[]", "$: "), ("{}", "'name' is a required property"),
+    ('{"name": 5}', "$.name: "), ('{"name": "A", "age": "x"}', "$.age: "), ('{"name": "A", "age": true}', "$.age: "),
+    ('{"name": "A", "age": -1}', "$.age: "), ('{"name": "A", "color": "green"}', "$.color: "),
+    ('{"name": "A", "tags": ["a", 1]}', "$.tags[1]: "), ('{"name": "A", "home": {}}', "$.home: "),
+    ('{"name": "A", "id": []}', "$.id: "), ('{"name": "A", "more": 1}', "'more' was unexpected"),
+])
+def test_invalid(content, where):
+    [error] = validate_json_output(content, PERSON)
+    assert where in error
 
 
-def test_wrong_type():
-    schema = {"type": "object", "properties": {"age": {"type": "integer"}}, "required": ["age"]}
-    errors = validate_json_output('{"age": "not a number"}', schema)
-    assert any("expected integer" in e for e in errors)
-
-
-def test_invalid_json():
-    errors = validate_json_output("not json at all", {"type": "object"})
-    assert any("Invalid JSON" in e for e in errors)
-
-
-def test_nested_object():
-    schema = {
-        "type": "object",
-        "properties": {
-            "user": {
-                "type": "object",
-                "properties": {"email": {"type": "string"}},
-                "required": ["email"],
-            }
-        },
-        "required": ["user"],
-    }
-    assert validate_json_output('{"user": {"email": "a@b.com"}}', schema) == []
-    errors = validate_json_output('{"user": {}}', schema)
-    assert any("email" in e and "required" in e for e in errors)
-
-
-def test_array_of_objects():
-    schema = {
-        "type": "array",
-        "items": {
-            "type": "object",
-            "properties": {"id": {"type": "integer"}},
-            "required": ["id"],
-        },
-    }
-    assert validate_json_output('[{"id": 1}, {"id": 2}]', schema) == []
-    errors = validate_json_output('[{"id": 1}, {}]', schema)
-    assert any("[1]" in e and "required" in e for e in errors)
-
-
-def test_enum_validation():
-    schema = {"type": "string", "enum": ["red", "green", "blue"]}
-    assert validate_json_output('"red"', schema) == []
-    errors = validate_json_output('"purple"', schema)
-    assert any("must be one of" in e for e in errors)
-
-
-def test_boolean_type():
-    schema = {"type": "boolean"}
-    assert validate_json_output("true", schema) == []
-    errors = validate_json_output("1", schema)
-    assert any("expected boolean" in e for e in errors)
-
-
-def test_number_type():
-    schema = {"type": "number"}
-    assert validate_json_output("3.14", schema) == []
-    errors = validate_json_output('"text"', schema)
-    assert any("expected number" in e for e in errors)
-
-
-def test_integer_rejects_bool():
-    schema = {"type": "integer"}
-    errors = validate_json_output("true", schema)
-    assert any("expected integer" in e for e in errors)
-
-
-def test_expected_object_got_array():
-    schema = {"type": "object"}
-    errors = validate_json_output("[]", schema)
-    assert any("expected object" in e for e in errors)
-
-
-def test_expected_array_got_object():
-    schema = {"type": "array", "items": {"type": "string"}}
-    errors = validate_json_output("{}", schema)
-    assert any("expected array" in e for e in errors)
+def test_schema_problem():
+    assert schema_problem(PERSON) is None
+    assert "$.type" in schema_problem({"type": "text"})
+    assert "unknown reference" in schema_problem({"$ref": "http://example.com/schema.json"})
 
 
 def test_build_repair_messages():
     original = [{"role": "user", "content": "Give me JSON"}]
-    result = build_repair_messages(original, '{"bad": true}', ["$.name: required"], {"type": "object"})
-    assert len(result) == 3
-    assert result[0] == original[0]
-    assert result[1]["role"] == "assistant"
-    assert result[1]["content"] == '{"bad": true}'
-    assert result[2]["role"] == "user"
-    assert "required" in result[2]["content"]
-    assert "schema" in result[2]["content"].lower()
+    first, wrong, repair = build_repair_messages(original, '{"bad": true}', ["$.name: required"], {"type": "object"})
+    assert first == original[0]
+    assert wrong == {"role": "assistant", "content": '{"bad": true}'}
+    assert repair["role"] == "user" and "required" in repair["content"] and "schema" in repair["content"].lower()

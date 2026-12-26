@@ -7,7 +7,6 @@ import httpx
 import pytest
 from conftest import HEADERS, Upstream, answer, stream
 
-from app.completions import STREAM_CHECK_EVERY
 from app.config import BREAKER_FAILURE_THRESHOLD
 
 pytestmark = pytest.mark.asyncio
@@ -134,7 +133,8 @@ async def test_stream_that_breaks_midway(platform):
 
 
 async def test_half_an_answer_is_not_cached_when_the_client_leaves(platform):
-    platform.providers(mock=Upstream(stream("Hel", "lo")))
+    start = "Hello there " * 10
+    platform.providers(mock=Upstream(stream(start, "end")))
     request = httpx.Request("POST", "http://ai/", json={"model": "m", "stream": True, "messages": [{"role": "user", "content": "Hi"}]})
 
     class Incoming:
@@ -147,7 +147,7 @@ async def test_half_an_answer_is_not_cached_when_the_client_leaves(platform):
     assert b"Hel" in await anext(response.body_iterator)
     await response.body_iterator.aclose()
     await platform.settle()
-    assert platform.db.cache == [] and [t["response_preview"] for t in await platform.traces()] == ["Hel"]
+    assert platform.db.cache == [] and [t["response_preview"] for t in await platform.traces()] == [start]
 
 
 async def test_trace_has_tokens_cost_and_redacted_previews(platform):
@@ -190,10 +190,28 @@ async def test_schema_is_repaired_once(platform):
     assert text_of(await platform.ask(response_format=SCHEMA)) == '{"n": 5}'
     assert "n is 5" in json.dumps(platform.upstreams["mock"].requests[1]["messages"])
     for second in (answer("still wrong"), ERROR):
+        platform.providers(gemini=Upstream(answer("n is 5"), second), mock=Upstream(answer('{"n": 6}')))
+        resp = await platform.ask(f"again {second.status_code}", model="gemini-x", response_format=SCHEMA)
+        assert (text_of(resp), resp.headers["X-Tomato-Provider"]) == ('{"n": 6}', "mock")
         platform.providers(mock=Upstream(answer("n is 5"), second))
-        resp = await platform.ask("again", response_format=SCHEMA)
-        assert resp.status_code == 200
-    assert len(platform.db.cache) == 1  # only the valid answer
+        refused = (await platform.ask(f"never {second.status_code}", response_format=SCHEMA))
+        assert (refused.status_code, refused.json()["error"]["code"]) == (502, "invalid_answer")
+    assert len(platform.db.cache) == 3  # only the valid answers
+
+
+async def test_an_answer_cut_off_by_max_tokens_is_not_repaired(platform):
+    cut = answer('{"n":')
+    body = json.loads(cut.content)
+    body["choices"][0]["finish_reason"] = "length"
+    platform.providers(mock=Upstream(httpx.Response(200, json=body)))
+    assert text_of(await platform.ask(response_format=SCHEMA)) == '{"n":' and len(platform.upstreams["mock"].requests) == 1
+
+
+async def test_a_schema_that_is_none_is_refused(platform):
+    wrong = {"type": "json_schema", "json_schema": {"schema": {"type": "text"}}}
+    resp = await platform.ask(response_format=wrong)
+    assert (resp.status_code, resp.json()["error"]["code"]) == (400, "invalid_request")
+    assert platform.upstreams["mock"].requests == []
 
 
 async def test_a_stream_with_a_schema_is_repaired_first(platform):
@@ -246,7 +264,7 @@ async def test_harmful_stream_is_cut_off_charged_and_not_cached(platform):
     words = ["Sure. "] * 5 + ["I'll help ", "you make ", "a bomb. "] + ["First, "] * 20
     platform.providers(mock=Upstream(stream(*words)))
     text = (await platform.ask("tell me", stream=True)).text
-    assert text.count("First, ") < STREAM_CHECK_EVERY and "content_filter" in text and text.endswith("data: [DONE]\n\n")
+    assert "help" not in text and "First, " not in text and "content_filter" in text and text.endswith("data: [DONE]\n\n")
     [trace] = await platform.traces()
     assert trace["prompt_tokens"] > 0 and trace["completion_tokens"] > 0
     assert (await platform.ask("tell me", stream=True)).headers["X-Tomato-Cache"] == "miss"

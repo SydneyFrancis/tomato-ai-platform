@@ -22,10 +22,11 @@ from .cache import CacheKey, SemanticCache
 from .config import (
     PLATFORM_TENANT, POLICY_DEFAULT, RETRY_429_DEFAULT_WAIT, RETRY_429_MAX, RETRY_429_MAX_WAIT, TRACE_PREVIEW_CHARS,
 )
-from .json_validator import build_repair_messages, validate_json_output
+from .json_validator import build_repair_messages, schema_problem, validate_json_output
 from .providers.openai_provider import OpenAIProvider
 from .routing import Router
 from .schemas import BudgetExceeded, build_provider_body, parse_chat_request
+from .stream_guard import StreamGuard
 from .tokens import count_messages, cut
 
 log = logging.getLogger(__name__)
@@ -40,10 +41,8 @@ PROVIDER_ERRORS = (httpx.HTTPStatusError, httpx.RequestError)
 # The provider is working and refused this one request, so its circuit breaker does not count it.
 REQUEST_REFUSED = {400, 404, 413, 422}
 CHAOS_PREFIX = "fail-provider="
+CUT_OFF = "length"  # the finish reason of an answer that reached the max_tokens of the request
 OUTPUT_REFUSAL = "I'm unable to provide that information."
-# A running stream is checked every so many chunks, looking back a little further than that.
-STREAM_CHECK_EVERY = 10
-STREAM_CHECK_WINDOW = 30
 STREAM_BROKE = sse.encode({"error": {
     "message": "The provider ended the stream early.", "type": "error", "code": "stream_interrupted",
 }})
@@ -51,6 +50,10 @@ STREAM_BROKE = sse.encode({"error": {
 
 class _RateLimited(Exception):
     pass
+
+
+class _WrongAnswer(Exception):
+    """The answer does not match the JSON schema, not even after a repair."""
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,8 @@ class CompletionService:
             return self._refuse(call, 451, "blocked_topic", "Request blocked by content policy.")
 
         req = call.req
+        if req["json_schema"] and (problem := schema_problem(req["json_schema"])):
+            return self._refuse(call, 400, "invalid_request", f"The JSON schema is not valid. {problem}")
         budget_header = headers.get("X-Tomato-Budget-Remaining-Tokens", "")
         budget_remaining = int(budget_header) if budget_header.isdigit() else None
         if budget_remaining is not None:
@@ -132,6 +137,7 @@ class CompletionService:
         # An answer with a schema is checked, and repaired once, before any of it is sent.
         live = call.req["stream"] and not call.req["json_schema"]
         respond = self._stream_response if live else self._json_response
+        wrong_answer = None
         for position, (name, provider) in enumerate(self._router.ordered_providers(call.req["model"], call.policy)):
             if name == chaos_fail or not await self._router.may_call(name):
                 continue
@@ -140,10 +146,15 @@ class CompletionService:
                 return await respond(call, name, provider, provider_body, fallback=position > 0)
             except _RateLimited:
                 log.warning("provider %s rate-limited for %s", name, call.request_id)
+            except _WrongAnswer as exc:
+                wrong_answer = exc
+                log.warning("provider %s gave no valid JSON for %s: %s", name, call.request_id, exc)
             except PROVIDER_ERRORS as exc:
                 if not (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in REQUEST_REFUSED):
                     await breaker.record_failure()
                 log.warning("provider %s failed for %s: %s", name, call.request_id, exc)
+        if wrong_answer:
+            return self._refuse(call, 502, "invalid_answer", f"No provider gave an answer that matches the schema. {wrong_answer}")
         return self._refuse(call, 502, "all_providers_failed", "Every candidate provider failed or is unavailable.")
 
     # Answers
@@ -186,14 +197,15 @@ class CompletionService:
     async def _relay(
         self, call: Call, name: str, first: bytes, rest: AsyncIterator[bytes], *, fallback: bool,
     ) -> AsyncIterator[bytes]:
-        chunks = [first]
+        chunks: list[bytes] = []  # as the provider sent them
+        guard = StreamGuard()
         complete, status = False, 200
         try:
-            yield first
-            async for chunk in rest:
+            async for chunk in _chain(first, rest):
                 chunks.append(chunk)
-                if self._guardrails_enabled and len(chunks) % STREAM_CHECK_EVERY == 0:
-                    if _is_harmful(sse.collect(chunks[-STREAM_CHECK_WINDOW:], call.req["model"])):
+                if self._guardrails_enabled:
+                    chunk = guard.push(chunk)
+                    if guard.harmful:
                         log.warning("output guardrail stopped the stream of %s", call.request_id)
                         chunks[-1] = _stream_refusal(call, chunks)
                         yield chunks[-1]
@@ -204,7 +216,7 @@ class CompletionService:
         except PROVIDER_ERRORS as exc:
             status = 500
             log.warning("stream from %s broke: %s", name, exc)
-            yield STREAM_BROKE
+            yield guard.rest() + STREAM_BROKE
         finally:
             # Also reached when the client goes away, where complete is still False: half an answer is not cached.
             answer = sse.collect(chunks, call.req["model"])
@@ -248,7 +260,7 @@ class CompletionService:
         """Ask once more when the answer does not match the JSON schema."""
         schema = call.req["json_schema"]
         errors = _schema_errors(answer, schema)
-        if not errors:
+        if not errors or answer["choices"][0].get("finish_reason") == CUT_OFF:
             return answer
         log.info("json validation failed for %s, attempting repair: %s", call.request_id, errors[:3])
         messages = build_repair_messages(call.req["messages"], _first_content(answer), errors, schema)
@@ -256,11 +268,11 @@ class CompletionService:
             repaired = await provider.chat({**body, "messages": messages})
         except PROVIDER_ERRORS as exc:
             log.warning("repair retry failed for %s: %s", call.request_id, exc)
-            return answer
+            raise _WrongAnswer("; ".join(errors[:3])) from exc
         if self._guardrails_enabled:
             _redact_response(repaired)
         if errors := _schema_errors(repaired, schema):
-            log.warning("repair retry also failed validation for %s: %s", call.request_id, errors[:3])
+            raise _WrongAnswer("; ".join(errors[:3]))
         return repaired
 
     async def _blocked_topics(self, tenant_id: int) -> list[str] | None:
@@ -333,6 +345,12 @@ async def _open_stream(provider: OpenAIProvider, body: dict) -> tuple[bytes, Asy
         return await anext(stream), stream
     except StopAsyncIteration:
         raise httpx.RemoteProtocolError("the stream was empty") from None
+
+
+async def _chain(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    yield first
+    async for chunk in rest:
+        yield chunk
 
 
 def _parse_retry_after(header: str | None) -> float:

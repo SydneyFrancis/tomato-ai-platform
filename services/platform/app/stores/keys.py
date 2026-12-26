@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from ..config import DEFAULT_RPM
 from ..models import ApiKey
@@ -13,6 +15,7 @@ from ..redis_keys import PLATFORM
 from .base import CachedStore, seconds
 
 KEY_PREFIX = "apikey:"
+PLAYGROUND_KEY_ID = "playground"
 
 
 def hash_key(api_key: str) -> str:
@@ -51,6 +54,21 @@ class KeyStore(CachedStore):
             await session.refresh(row)
         await self._cache_key(row)
         return {"key_id": row.key_id, "api_key": api_key, "tenant_id": tenant_id, "rpm": rpm}
+
+    async def playground_key(self, tenant_id: int, secret: str) -> str:
+        """The key that the portal's playground uses for a team. It is derived, so it need not be stored."""
+        digest = hmac.new(secret.encode(), f"{PLAYGROUND_KEY_ID}:{tenant_id}".encode(), hashlib.sha256).hexdigest()
+        api_key = f"sk-{tenant_id}-{digest[:32]}"
+        added = insert(ApiKey).values(
+            tenant_id=tenant_id, key_id=PLAYGROUND_KEY_ID, key_hash=hash_key(api_key), rpm=DEFAULT_RPM,
+        )
+        async with self.Session(tenant_id) as session:
+            row = (await session.execute(added.on_conflict_do_update(
+                index_elements=[ApiKey.tenant_id, ApiKey.key_id], set_={"key_hash": added.excluded.key_hash},
+            ).returning(ApiKey))).scalar_one()
+            await session.commit()
+        await self._cache_key(row)
+        return api_key
 
     async def list_keys(self, tenant_id: int) -> list[dict]:
         async with self.Session(tenant_id) as session:

@@ -28,7 +28,6 @@ class Settings(BaseSettings):
     # Only turn off for plain-HTTP local use.
     cookie_secure: bool = True
     gateway_url: str = "http://gateway:8080"
-    ai_service_url: str = "http://ai-service:8000"
     agent_api_key: str = ""
     agent_model: str = "gpt-4o-mini"
     # SMTP for budget alerts. Leave smtp_host empty to disable email sending.

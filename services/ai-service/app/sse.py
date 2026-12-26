@@ -11,25 +11,26 @@ DATA = "data:"
 DONE = "[DONE]"
 
 
-def _events(chunks: list[bytes]) -> list[dict[str, Any]]:
-    events = []
+def events(chunks: list[bytes]) -> list[dict[str, Any]]:
+    """The JSON events in these chunks."""
+    found = []
     for line in b"".join(chunks).decode("utf-8", errors="replace").splitlines():
         payload = line.removeprefix(DATA).strip()
         if line.startswith(DATA) and payload != DONE:
             try:
-                events.append(orjson.loads(payload))
+                found.append(orjson.loads(payload))
             except orjson.JSONDecodeError:
                 continue
-    return events
+    return found
 
 
 def collect(chunks: list[bytes], model: str) -> dict[str, Any]:
     """The chat.completion that the stream adds up to."""
     answer: dict[str, Any] = {"object": "chat.completion", "model": model}
     content, finish_reason, tool_calls = [], None, {}
-    for event in _events(chunks):
-        answer |= {name: event[name] for name in ("id", "created", "model", "usage") if event.get(name)}
-        for choice in (event.get("choices") or [])[:1]:
+    for found in events(chunks):
+        answer |= {name: found[name] for name in ("id", "created", "model", "usage") if found.get(name)}
+        for choice in (found.get("choices") or [])[:1]:
             delta = choice.get("delta") or {}
             content.append(delta.get("content") or "")
             finish_reason = choice.get("finish_reason") or finish_reason
@@ -64,19 +65,27 @@ def replay(answer: dict[str, Any]) -> list[bytes]:
     delta = dict(choice["message"])
     if delta.get("tool_calls"):
         delta["tool_calls"] = [{"index": i, **call} for i, call in enumerate(delta["tool_calls"])]
-    events = [
+    parts = [
         {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
         {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": choice.get("finish_reason") or "stop"}]},
     ]
     if answer.get("usage"):
-        events.append({**base, "choices": [], "usage": answer["usage"]})
-    return [_event(orjson.dumps(event)) for event in events] + [_event(DONE.encode())]
+        parts.append({**base, "choices": [], "usage": answer["usage"]})
+    return [event(part) for part in parts] + [_line(DONE.encode())]
 
 
-def encode(*events: dict[str, Any]) -> bytes:
+def encode(*last: dict[str, Any]) -> bytes:
     """The last events of a stream, and its end."""
-    return b"".join(_event(payload) for payload in (*map(orjson.dumps, events), DONE.encode()))
+    return b"".join(map(event, last)) + _line(DONE.encode())
 
 
-def _event(payload: bytes) -> bytes:
+def event(data: dict[str, Any]) -> bytes:
+    return _line(orjson.dumps(data))
+
+
+def is_end(chunk: bytes) -> bool:
+    return DONE.encode() in chunk
+
+
+def _line(payload: bytes) -> bytes:
     return f"{DATA} ".encode() + payload + b"\n\n"

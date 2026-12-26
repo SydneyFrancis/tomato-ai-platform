@@ -1,9 +1,27 @@
+"""Checks answers against the JSON schema of the request, and asks for a repair."""
+
 from __future__ import annotations
 
 import json
-from typing import Any
 
-SCALAR_TYPES = {"string": str, "number": (int, float), "integer": int, "boolean": bool}
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+
+NO_REMOTE_SCHEMAS = Registry()  # a "$ref" to a web address is never fetched
+
+
+def schema_problem(schema: dict) -> str | None:
+    """Why this is not a JSON schema, or None."""
+    try:
+        Draft202012Validator.check_schema(schema)
+        next(Draft202012Validator(schema, registry=NO_REMOTE_SCHEMAS).iter_errors({}), None)
+    except SchemaError as exc:
+        return f"{exc.json_path}: {exc.message}"
+    except Unresolvable as exc:
+        return f"unknown reference: {exc}"
+    return None
 
 
 def validate_json_output(content: str, schema: dict) -> list[str]:
@@ -11,51 +29,8 @@ def validate_json_output(content: str, schema: dict) -> list[str]:
         data = json.loads(content)
     except (json.JSONDecodeError, TypeError) as exc:
         return [f"Invalid JSON: {exc}"]
-    return _validate(data, schema, path="$")
-
-
-def _validate(data: Any, schema: dict, path: str) -> list[str]:
-    schema_type = schema.get("type")
-    if schema_type == "object":
-        return _validate_object(data, schema, path)
-    if schema_type == "array":
-        return _validate_array(data, schema, path)
-    if schema_type in SCALAR_TYPES:
-        return _validate_scalar(data, schema, path)
-    return []
-
-
-def _wrong_type(data: Any, expected: str, path: str) -> str:
-    return f"{path}: expected {expected}, got {type(data).__name__}"
-
-
-def _validate_object(data: Any, schema: dict, path: str) -> list[str]:
-    if not isinstance(data, dict):
-        return [_wrong_type(data, "object", path)]
-    errors = [f"{path}.{key}: required field missing" for key in schema.get("required", []) if key not in data]
-    for key, prop_schema in schema.get("properties", {}).items():
-        if key in data:
-            errors += _validate(data[key], prop_schema, f"{path}.{key}")
-    return errors
-
-
-def _validate_array(data: Any, schema: dict, path: str) -> list[str]:
-    if not isinstance(data, list):
-        return [_wrong_type(data, "array", path)]
-    item_schema = schema.get("items", {})
-    return [error for i, item in enumerate(data) for error in _validate(item, item_schema, f"{path}[{i}]")]
-
-
-def _validate_scalar(data: Any, schema: dict, path: str) -> list[str]:
-    errors, expected = [], schema["type"]
-    # In Python True is an int, but it is not a JSON integer.
-    is_bool_as_integer = expected == "integer" and isinstance(data, bool)
-    if is_bool_as_integer or not isinstance(data, SCALAR_TYPES[expected]):
-        errors.append(_wrong_type(data, expected, path))
-    allowed = schema.get("enum")
-    if expected == "string" and allowed and data not in allowed:
-        errors.append(f"{path}: value must be one of {allowed}")
-    return errors
+    validator = Draft202012Validator(schema, registry=NO_REMOTE_SCHEMAS)
+    return [f"{error.json_path}: {error.message}" for error in validator.iter_errors(data)]
 
 
 def build_repair_messages(

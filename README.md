@@ -94,15 +94,15 @@ Checked on the live server on 26 Dec 2026, one request per model name.
 | Gateway: JSON, streaming, tool calls, keys per team | Works | [Chat Completions](#chat-completions) |
 | Routing policies, retry, fallback, circuit breaker, chaos header | Works | `ai-service/app/routing.py`, `completions.py` |
 | Token and INR budgets, requests per minute | Works | `gateway/internal/limits` |
-| Semantic cache, isolated per team | Works. Matches reworded openings, capitals and punctuation, and never mixes up names, numbers or a "not" | `ai-service/app/cache.py` |
-| Personal data, blocked topics, JSON schema with one repair | Works, also for messages in parts. Streams are checked for harmful text while they run, and against the schema before they start | `ai-service/app/guardrails.py`, `json_validator.py` |
+| Semantic cache, isolated per team | Works. "What is X", "Explain X" and "Could you tell me about X, please?" share an answer; another name, number or a "not" makes it another question | `ai-service/app/cache.py` |
+| Personal data, blocked topics, JSON schema with one repair | Works in questions and answers, JSON and streams. An answer that is still wrong after its repair is asked of the next provider | `ai-service/app/guardrails.py`, `json_validator.py` |
 | Prompt versions, datasets, eval runs, promotion | Works | Portal: Prompts, Evals |
 | Traces and dashboard | Works | Portal: Dashboard |
 | Refund agent through the gateway | Works | [Run the reference agent](#run-the-reference-agent) |
 | Admin portal | Works | [Admin Portal](#admin-portal) |
 | MCP server | Works. Protected by the internal token, because it reads the data of every team | [MCP Service](#mcp-service-port-8002) |
 | A/B routing with metrics per variant | Works | Portal: Experiments |
-| Hindi personal data | Works: phone and Aadhaar numbers in Devanagari digits, names after a title, addresses | `ai-service/app/guardrails.py` |
+| Hindi personal data | Works: phone and Aadhaar numbers in Devanagari digits, addresses, and names after a title, after "नाम" or with a common family name | `ai-service/app/guardrails.py` |
 
 ---
 
@@ -293,7 +293,7 @@ A provider that is used as a fallback gets a model name it serves. The mock prov
 
 | Code | HTTP | Meaning |
 |------|------|---------|
-| `invalid_request` | 400 | Body is not valid JSON, or `model` / `messages` is missing |
+| `invalid_request` | 400 | Body is not valid JSON, `model` / `messages` is missing, or the JSON schema is not valid |
 | `invalid_api_key` | 401 | Key missing, not found or revoked |
 | `team_disabled` | 403 | Team is disabled by admin |
 | `rate_limit_rpm` | 429 | Per-key RPM limit exceeded |
@@ -302,6 +302,7 @@ A provider that is used as a fallback gets a model name it serves. The mock prov
 | `blocked_topic` | 451 | Guardrails rejected the content |
 | `request_too_large` | 413 | Body above 32 MB |
 | `all_providers_failed` | 502 | Every provider returned an error |
+| `invalid_answer` | 502 | No provider gave an answer that matches the JSON schema |
 | `upstream_unavailable` | 502 | ai-service unreachable |
 | `limits_unavailable` | 503 | Redis unavailable; the gateway fails closed |
 
@@ -382,7 +383,7 @@ Session-based (JWT cookie from `POST /api/auth/login`). Every route and the acce
 | GET | `/api/refunds/{id}` | Refund log of one team |
 | POST | `/api/agent/chat` | Refund agent: `{"message", "tenant_id"}`. Needs write access to the team; only admins can have it issue refunds. All its model calls share the `trace_id` in the answer |
 | GET | `/api/audit` | Audit log |
-| POST | `/api/playground/completions` | Chat completions for the playground, as the session's team |
+| POST | `/api/playground/completions` | Chat completions for the playground, through the gateway: limited and charged as the session's team |
 
 </details>
 
@@ -469,7 +470,7 @@ sleep 5 && docker exec tomato-test-db sh /db/init.sh
 
 | Suite | Command | Needs | Tests | Coverage |
 |-------|---------|-------|-------|----------|
-| ai-service | `python -m pytest tests/ai-service` | nothing | 140 | 98% |
+| ai-service | `python -m pytest tests/ai-service` | nothing | 172 | 98% |
 | platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 163 | 95% |
 | mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 15 | 92% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |
@@ -517,6 +518,7 @@ tomato-ai-platform/
 │   │   ├── providers/            #   Provider client, circuit breaker, provider rate limit
 │   │   ├── cache.py              #   Semantic cache
 │   │   ├── sse.py                #   Stream to answer, and cached answer to stream
+│   │   ├── stream_guard.py       #   Redacts and checks a stream while it runs
 │   │   ├── guardrails.py         #   PII redaction, blocked topics
 │   │   ├── json_validator.py     #   Checks the answer against a JSON schema
 │   │   ├── ab_router.py          #   A/B experiments
@@ -535,8 +537,9 @@ tomato-ai-platform/
 │   ├── admin-ui/src/             # React, TypeScript, Tailwind CSS
 │   └── mock-provider/            # Go: predictable provider for tests
 ├── db/
-│   ├── schema.sql                # Complete database schema: tables, RLS, GRANTs, seed data
-│   ├── init.sh                   # Creates the service logins and applies the schema
+│   ├── schema.sql                # Database schema for an empty database: tables, RLS, GRANTs, seed data
+│   ├── migrations/               # Later changes, numbered. Each runs once, in one transaction
+│   ├── init.sh                   # Creates the service logins, applies the schema and new migrations
 │   ├── backup.sh                 # Daily backup
 │   └── tests/
 ├── ARCHITECTURE.md

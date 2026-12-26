@@ -35,6 +35,8 @@ LEAD_IN = re.compile(
     r"^(?:\W*(?:hi|hello|hey|please|kindly|(?:can|could) you"
     r"|tell me(?=\W+(?:what|who|whom|whose|which|when|where|why|how|if|whether)\b))\b)+"
 )
+# Ways to ask for the same explanation: "What is X", "Explain X", "Tell me about X"
+EXPLAIN = re.compile(r"^\W*(?:what (?:is|are)|explain|describe|tell me about|(?:give me )?information (?:about|on))\b")
 SIGN_OFF = re.compile(r"\W*\b(?:thanks|thank you)\W*$")
 FILLER = frozenset("the please kindly . , ! ? ; : ' \"".split())
 
@@ -60,7 +62,7 @@ def _sha256(value: str) -> str:
 def _meaning(text: str) -> list[str]:
     """The words that must match, in order."""
     text = text.lower().replace("\u2019", "'").replace("what's", "what is")
-    core = SIGN_OFF.sub("", LEAD_IN.sub("", text))
+    core = EXPLAIN.sub("explain", LEAD_IN.sub("", SIGN_OFF.sub("", text)))
     words = TOKEN.findall(text)
     return [t for t in TOKEN.findall(core) if t not in FILLER] or words
 

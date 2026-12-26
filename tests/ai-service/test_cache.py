@@ -41,6 +41,9 @@ def test_different_questions_never_share_an_answer(a, b):
     "what is the refund policy for  damaged goods",
     "Please tell me: what is the refund policy for damaged goods?",
     "Hi, could you tell me what is the refund policy for damaged goods? Thanks!",
+    "Explain the refund policy for damaged goods.",
+    "Can you tell me about the refund policy for damaged goods, please?",
+    "Describe the refund policy for damaged goods",
 ])
 async def test_the_same_question_in_other_words_is_a_hit(platform, again):
     first = await platform.ask("What's the refund policy for damaged goods?")

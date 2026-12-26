@@ -3,6 +3,9 @@ from typing import Any
 
 from .config import PII_PLACEHOLDER
 
+# Personal data and harmful phrases are shorter than this many characters.
+LONGEST_MATCH = 80
+
 _EMAIL = re.compile(r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b")
 # With or without +91, 0091 or 0 in front, and written as 5-5, 3-3-4, 4-3-3 or 2-4-4 digits.
 _PHONE_IN = re.compile(
@@ -26,6 +29,18 @@ _AADHAAR_HINDI = re.compile(
 _HINDI_NAME = re.compile(
     r"(?:श्री(?:मती)?|सुश्री|कुमार(?:ी)?|डॉ\.?|प्रो\.?|पंडित)\s+[\u0900-\u097F]+(?:\s+[\u0900-\u097F]+){0,2}"
 )
+# After "name": "मेरा नाम राजेश है", "नाम: राजेश", but not the question "नाम क्या है"
+_HINDI_STATED_NAME = re.compile(
+    r"(?:(?<=नाम )|(?<=नाम: )|(?<=नाम - ))(?!(?:क्या|कौन|है|हैं|नहीं|और|या|से|पर|में|का|की|के|को)(?![\u0900-\u097F]))"
+    r"[\u0900-\u097F]+(?:\s+[\u0900-\u097F]+){0,2}?(?=\s+(?:है|हैं|था|थी)(?![\u0900-\u097F])|\s*[,;।.!?\n]|\s*$)"
+)
+# A word before a common family name
+_HINDI_FAMILY_NAME = re.compile(
+    r"(?<![\u0900-\u097F])[\u0900-\u097F]+\s+(?:(?:कुमार|कुमारी|देवी|लाल|प्रसाद|सिंह|चंद्र)\s+)?"
+    r"(?:शर्मा|वर्मा|गुप्ता|सिंह|यादव|पटेल|मिश्रा|मिश्र|पांडे|पाण्डेय|तिवारी|त्रिपाठी|द्विवेदी|चतुर्वेदी|शुक्ला|जोशी|अग्रवाल|चौधरी|"
+    r"मेहता|शाह|खान|अंसारी|रेड्डी|राव|नायर|अय्यर|बनर्जी|मुखर्जी|चटर्जी|श्रीवास्तव|सक्सेना|कपूर|मल्होत्रा|चौहान|राठौर|ठाकुर|देशमुख|कुलकर्णी)"
+    r"(?![\u0900-\u097F])"
+)
 _HINDI_ADDRESS = re.compile(
     r"(?:गली|मोहल्ला|मकान|भवन|नगर|जिला|तहसील|ग्राम|वार्ड|सेक्टर|ब्लॉक|पिन\s*कोड)"
     r"[\s:,\-]+[\u0900-\u097F\d\s,\-]{5,60}"
@@ -33,7 +48,7 @@ _HINDI_ADDRESS = re.compile(
 
 _PATTERNS = [
     _EMAIL, _PHONE_IN, _PHONE_INTL, _AADHAAR, _PAN, _SSN, _CREDIT_CARD,
-    _PHONE_HINDI, _AADHAAR_HINDI, _HINDI_NAME, _HINDI_ADDRESS,
+    _PHONE_HINDI, _AADHAAR_HINDI, _HINDI_STATED_NAME, _HINDI_FAMILY_NAME, _HINDI_NAME, _HINDI_ADDRESS,
 ]
 
 _BLOCKED_TOPICS = [
@@ -64,6 +79,20 @@ def redact_pii(text: str) -> str:
     for pattern in _PATTERNS:
         text = pattern.sub(PII_PLACEHOLDER, text)
     return text
+
+
+def safe_length(text: str) -> int:
+    """How much of a text that is still growing can be passed on, without cutting personal data in two."""
+    settled = max(len(text) - LONGEST_MATCH, 0)
+    cut = max(text.rfind(" ", 0, settled), text.rfind("\n", 0, settled)) + 1
+    if cut == 0 and settled > LONGEST_MATCH:  # a script without spaces
+        cut = settled
+    while cut:
+        across = [m.start() for p in _PATTERNS for m in p.finditer(text) if m.start() < cut < m.end()]
+        if not across:
+            break
+        cut = min(across)
+    return cut
 
 
 def _redact_part(part: Any) -> Any:

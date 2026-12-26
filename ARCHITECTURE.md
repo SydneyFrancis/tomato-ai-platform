@@ -205,8 +205,8 @@ similar and need different answers. So the cache compares in two steps:
 
 1. **Must be identical**: team, model, parameters, tools, all earlier messages, and every meaningful word of the last
    message, including names, amounts, dates and "not". These go into a hash.
-2. **May differ**: capitals, punctuation, and openings or endings such as "Hi, could you tell me ... Thanks!". An
-   embedding similarity of at least 0.6 has to confirm the match.
+2. **May differ**: capitals, punctuation, openings or endings such as "Hi, could you tell me ... Thanks!", and the way
+   to ask for an explanation: "What is X", "Explain X", "Tell me about X". An embedding similarity of at least 0.6 has to confirm the match.
 
 This gives fewer hits than pure similarity, and no answers to a different question. A hit costs no budget. Clients can
 send `X-Tomato-Cache: off` where every answer should be new.
@@ -236,7 +236,8 @@ safety net. Redis keys contain the tenant number.
 | Refuse requests when Redis is down | No unlimited spending | Redis must be up |
 | Meaningful words must match in the cache | Never the answer to a different question | Fewer hits than with similarity alone |
 | Text hashing as embedding | No model call and no cost per lookup | It compares wording, so the exact match above decides about meaning |
-| Streams are passed on at once; only answers with a JSON schema are checked first | The first words arrive early, and JSON is always checked | Personal data is removed from the question, before the provider sees it, not from the running stream |
+| Streams run through a small window | A phone number that arrives in pieces is still removed, and harmful text stops before any of it is sent | The text arrives about 80 characters later |
+| Answers with a JSON schema are checked before they are sent, also as streams | The client never gets JSON that does not match | Such a stream arrives in one piece |
 | Redis Streams as queue | No extra system to run | Streams are shortened, so a very long outage loses the oldest events |
 | One server with Docker Compose | Simple, cheap, the same on a laptop | High availability would need a second server |
 
