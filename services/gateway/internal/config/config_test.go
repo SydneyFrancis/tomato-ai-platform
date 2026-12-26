@@ -30,6 +30,7 @@ func TestSettingsAreReadAndChecked(t *testing.T) {
 	}
 	for name, bad := range map[string]string{
 		"REDIS_POOL_SIZE": "0", "MAX_BODY_BYTES": "lots", "TRACE_MAXLEN": "-1", "UPSTREAM_HEADER_TIMEOUT": "5",
+		"TOMATO_TEST_HOOKS": "maybe",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, bad)

@@ -5,11 +5,10 @@ from pydantic import BaseModel, Field
 
 from ..auth import check_role, require_platform_admin, require_tenant
 from ..config import Settings
-from ..deps import get_settings, get_store, get_users, or_404
-from ..store import Store
-from ..user_store import UserStore
+from ..deps import get_keys, get_settings, get_teams, get_users, or_404
 from ..roles import MANAGE, Session, User
 from ..redis_keys import PLATFORM
+from ..stores import KeyStore, TeamStore, UserStore
 from .auth import EMAIL_MAX_LENGTH
 
 EMAIL_PATTERN = r"^\s*[^@\s]+@[^@\s]+\.[^@\s]+\s*$"
@@ -29,10 +28,10 @@ class UpdateUser(BaseModel):
     roles: dict[int, str] | None = None
 
 
-async def _check_roles(roles: dict[int, str], store: Store) -> None:
+async def _check_roles(roles: dict[int, str], teams: TeamStore) -> None:
     for tenant_id, role in roles.items():
         check_role(role)
-        if tenant_id != PLATFORM and not await store.get_team(tenant_id):
+        if tenant_id != PLATFORM and not await teams.get_team(tenant_id):
             raise HTTPException(400, f"Tenant {tenant_id} does not exist")
 
 
@@ -64,11 +63,11 @@ async def list_users(_=Depends(require_platform_admin), users: UserStore = Depen
 async def invite_user(
     body: InviteUser,
     admin: Session = Depends(require_platform_admin),
-    store: Store = Depends(get_store),
+    teams: TeamStore = Depends(get_teams),
     users: UserStore = Depends(get_users),
     settings: Settings = Depends(get_settings),
 ):
-    await _check_roles(body.roles, store)
+    await _check_roles(body.roles, teams)
     user = await users.create(body.email, body.is_admin, created_by=admin.user_id)
     if not user:
         raise HTTPException(409, "A user with this email already exists")
@@ -83,12 +82,12 @@ async def update_user(
     user_id: str,
     body: UpdateUser,
     admin: Session = Depends(require_platform_admin),
-    store: Store = Depends(get_store),
+    teams: TeamStore = Depends(get_teams),
     users: UserStore = Depends(get_users),
 ):
     await _changeable(user_id, users)
     if body.roles is not None:
-        await _check_roles(body.roles, store)
+        await _check_roles(body.roles, teams)
     await users.set_access(user_id, body.is_admin, body.status)
     if body.roles is not None:
         await users.replace_roles(user_id, body.roles)
@@ -111,19 +110,19 @@ async def new_link(
 
 
 @router.get("/users/{user_id}/keys")
-async def keys_created_by(user_id: str, _=Depends(require_platform_admin), store: Store = Depends(get_store)):
+async def keys_created_by(user_id: str, _=Depends(require_platform_admin), api_keys: KeyStore = Depends(get_keys)):
     """Active API keys this user created: they keep working after the user is disabled."""
-    return await store.active_keys_created_by(user_id)
+    return await api_keys.active_keys_created_by(user_id)
 
 
 @router.get("/audit")
 async def audit_log(
     count: int = Query(100, ge=1, le=1000),
     session: Session = Depends(require_tenant(MANAGE)),
-    store: Store = Depends(get_store),
+    teams: TeamStore = Depends(get_teams),
     users: UserStore = Depends(get_users),
 ):
     """This session's tenant, or everything for the platform."""
-    events = await users.read_audit(await store.tenants_in(session.tenant_id), count)
+    events = await users.read_audit(await teams.tenants_in(session.tenant_id), count)
     people = await users.get_many({e["user_id"] for e in events})
     return [{**e, "email": people[e["user_id"]].email if e["user_id"] in people else ""} for e in events]

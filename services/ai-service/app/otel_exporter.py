@@ -8,6 +8,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.trace import StatusCode
+
 log = logging.getLogger(__name__)
 
 SERVICE_NAME = "tomato-ai-service"
@@ -22,13 +28,7 @@ _tracer = None
 
 def init(endpoint: str) -> None:
     global _tracer
-    # Imported here so the packages are only loaded when the export is on.
     try:
-        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-        from opentelemetry.sdk.resources import Resource
-        from opentelemetry.sdk.trace import TracerProvider
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
-
         provider = TracerProvider(resource=Resource.create({"service.name": SERVICE_NAME}))
         provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, insecure=True)))
         _tracer = provider.get_tracer("tomato.ai")
@@ -41,8 +41,6 @@ def emit_span(event: dict[str, Any]) -> None:
     if _tracer is None:
         return
     try:
-        from opentelemetry.trace import StatusCode
-
         attributes = {f"llm.{name}": event.get(name, default) for name, default in SPAN_FIELDS.items()}
         with _tracer.start_as_current_span("llm.completion", attributes=attributes) as span:
             if attributes["llm.status"] >= 400:

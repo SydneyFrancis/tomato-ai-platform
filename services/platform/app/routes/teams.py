@@ -5,10 +5,9 @@ from pydantic import BaseModel, Field
 
 from ..auth import check_team, current_session, require_platform_admin, require_team
 from ..config import DEFAULT_INR_LIMIT, DEFAULT_TOK_LIMIT, MICRO_INR
-from ..deps import get_store, get_users, or_404
-from ..store import Store
-from ..user_store import UserStore
+from ..deps import get_teams, get_users, or_404
 from ..roles import ADMIN, DELETE, READ, WRITE, Session
+from ..stores import TeamStore, UserStore
 
 NAME_MAX_LENGTH = 64
 VALID_POLICIES = {
@@ -45,24 +44,24 @@ def _check_policies(fields: dict) -> None:
 async def create_team(
     body: CreateTeam,
     session: Session = Depends(require_platform_admin),
-    store: Store = Depends(get_store),
+    teams: TeamStore = Depends(get_teams),
     users: UserStore = Depends(get_users),
 ):
     fields = body.model_dump()
     _check_policies(fields)
-    team = await store.create_team(**fields)
+    team = await teams.create_team(**fields)
     await users.audit(session.user_id, "team.create", team["tenant_id"])
     return team
 
 
 @router.get("")
-async def list_teams(session: Session = Depends(current_session), store: Store = Depends(get_store)):
-    return [t for t in await store.list_teams() if session.can(READ, t["tenant_id"])]
+async def list_teams(session: Session = Depends(current_session), teams: TeamStore = Depends(get_teams)):
+    return [t for t in await teams.list_teams() if session.can(READ, t["tenant_id"])]
 
 
 @router.get("/{tenant_id}")
-async def get_team(tenant_id: int, _=Depends(require_team(READ)), store: Store = Depends(get_store)):
-    return or_404(await store.get_team(tenant_id), "Team not found")
+async def get_team(tenant_id: int, _=Depends(require_team(READ)), teams: TeamStore = Depends(get_teams)):
+    return or_404(await teams.get_team(tenant_id), "Team not found")
 
 
 @router.put("/{tenant_id}")
@@ -70,7 +69,7 @@ async def update_team(
     tenant_id: int,
     body: UpdateTeam,
     session: Session = Depends(require_team(READ)),
-    store: Store = Depends(get_store),
+    teams: TeamStore = Depends(get_teams),
     users: UserStore = Depends(get_users),
 ):
     """Each field needs its own access: a member must not raise their own budget."""
@@ -82,7 +81,7 @@ async def update_team(
         check_team(session, DELETE, tenant_id)
     if "tok_limit" in fields or "inr_limit_micro" in fields:
         check_team(session, ADMIN, tenant_id)
-    result = or_404(await store.update_team(tenant_id, **fields), "Team not found")
+    result = or_404(await teams.update_team(tenant_id, **fields), "Team not found")
     if fields:
         await users.audit(session.user_id, "team.update", tenant_id, ",".join(f"{k}={v}" for k, v in fields.items()))
     return result

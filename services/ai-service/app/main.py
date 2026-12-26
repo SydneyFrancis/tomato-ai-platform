@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import secrets
 from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
@@ -114,7 +115,8 @@ async def _unauthorized(_request: Request, _exc: Unauthorized) -> JSONResponse:
 
 
 async def require_internal_token(request: Request) -> None:
-    if settings.internal_token and request.headers.get("X-Tomato-Internal-Token") != settings.internal_token:
+    given = request.headers.get("X-Tomato-Internal-Token", "")
+    if not secrets.compare_digest(given.encode(), settings.internal_token.encode()):
         raise Unauthorized
 
 

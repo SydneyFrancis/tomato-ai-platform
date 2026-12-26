@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 PROVIDER_OPENAI = "openai"
@@ -51,8 +52,8 @@ TRACE_PREVIEW_CHARS = 200
 
 class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
-    database_url: str = "postgresql://tomato_ai:localdev@localhost:15432/tomato"
-    internal_token: str = ""
+    database_url: str = Field(min_length=1)
+    internal_token: str = Field(min_length=1)
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
     gemini_api_key: str = ""
@@ -76,4 +77,4 @@ class Settings(BaseSettings):
     health_check_enabled: bool = True
     health_check_interval_seconds: int = 30
 
-    model_config = {"env_prefix": "TOMATO_"}
+    model_config = {"env_prefix": "TOMATO_", "hide_input_in_errors": True}

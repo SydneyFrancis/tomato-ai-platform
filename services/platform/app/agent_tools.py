@@ -10,16 +10,18 @@ from langchain_core.tools import BaseTool, tool
 from pydantic import Field
 
 from .refund_agent import RefundAgent
-from .store import Store
+from .stores import OrderStore, TeamStore
 
 Count = Annotated[int, Field(gt=0, le=200, description="How many to return at most")]
 
 
-def refund_tools(store: Store, refunds: RefundAgent, tenant_id: int, *, may_refund: bool) -> list[BaseTool]:
+def refund_tools(
+    orders: OrderStore, teams: TeamStore, refunds: RefundAgent, tenant_id: int, *, may_refund: bool,
+) -> list[BaseTool]:
     @tool
     async def lookup_order(order_id: Annotated[str, Field(description="The order ID, e.g. ORD-1001")]) -> dict:
         """Look up a specific order by order ID. Returns customer, product, amount, status and date."""
-        return await store.get_order(tenant_id, order_id) or {"error": "order not found"}
+        return await orders.get_order(tenant_id, order_id) or {"error": "order not found"}
 
     @tool
     async def list_orders(
@@ -27,12 +29,12 @@ def refund_tools(store: Store, refunds: RefundAgent, tenant_id: int, *, may_refu
         limit: Count = 20,
     ) -> dict:
         """List recent orders, optionally filtered by status."""
-        return {"orders": await store.list_orders(tenant_id, status, limit)}
+        return {"orders": await orders.list_orders(tenant_id, status, limit)}
 
     @tool
     async def lookup_team() -> dict:
         """Get the team's info: name, status, budget limits, current usage, and routing policy."""
-        return await store.get_team(tenant_id) or {"error": "team not found"}
+        return await teams.get_team(tenant_id) or {"error": "team not found"}
 
     @tool
     async def search_failed_requests(count: Count = 50) -> dict:

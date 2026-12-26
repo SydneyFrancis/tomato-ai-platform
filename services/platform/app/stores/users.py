@@ -15,10 +15,11 @@ from datetime import datetime, timedelta, timezone
 import redis.asyncio as aioredis
 from sqlalchemy import ColumnElement, delete, func, select, true, update
 
-from .database import TenantSessions
-from .models import AuditEvent, TenantMember, UserAccount, UserLink
-from .roles import ACTIVE, DISABLED, INVITED, User
-from .redis_keys import PLATFORM
+from ..database import TenantSessions
+from ..models import AuditEvent, TenantMember, UserAccount, UserLink
+from ..roles import ACTIVE, DISABLED, INVITED, User
+from ..redis_keys import PLATFORM
+from .base import SqlStore
 
 LOGIN_FAIL_PREFIX = "login_fail:"
 LOGIN_FAIL_IP_PREFIX = "login_fail_ip:"
@@ -44,10 +45,10 @@ def _new_link(user_id: int) -> tuple[str, UserLink]:
     return token, UserLink(user_id=user_id, token_hash=_sha256(token), expires_at=expires)
 
 
-class UserStore:
+class UserStore(SqlStore):
     def __init__(self, session_factory: TenantSessions, redis: aioredis.Redis):
-        self.Session = session_factory
-        self.r = redis
+        super().__init__(session_factory)
+        self.r = redis  # counts failed logins
 
     async def _find(self, condition: ColumnElement[bool]) -> list[User]:
         """Users with their roles, by email."""

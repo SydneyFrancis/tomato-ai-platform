@@ -13,10 +13,12 @@ import httpx
 import pytest
 from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app import main
+from app.config import Settings
 from app.database import create_engine, create_session_factory
-from app.tools import TOOL_DEFINITIONS, _validate_sql
+from app.tools import TOOLS, _validate_sql
 
 TEST_POSTGRES = os.getenv("TEST_POSTGRES", "")
 DSN = f"postgresql://tomato_readonly:localdev@{TEST_POSTGRES}/tomato"
@@ -121,7 +123,7 @@ def test_lookups(client):
 
 
 def test_every_tool_is_described():
-    assert all(t["description"] and t["parameters"]["type"] == "object" for t in TOOL_DEFINITIONS)
+    assert len(TOOLS) == 8 and all(t.description and t.parameters["type"] == "object" for t in TOOLS.values())
 
 
 @needs_postgres
@@ -142,3 +144,10 @@ def test_question_becomes_a_checked_query(client, monkeypatch):
     assert asked[0].headers["X-Tomato-Internal-Token"] == "secret" and b"how many teams?" in asked[0].content
     assert "error" in ask("DELETE FROM tenants")  # the model's SQL gets the same checks
     assert "LLM generation failed" in ask(None)["error"]
+
+
+@pytest.mark.parametrize("name", ["TOMATO_INTERNAL_TOKEN", "TOMATO_DATABASE_URL"])
+def test_no_start_without_its_secrets(monkeypatch, name):
+    monkeypatch.setenv(name, "")
+    with pytest.raises(ValidationError):
+        Settings()

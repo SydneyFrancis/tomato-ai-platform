@@ -15,34 +15,46 @@ def validate_json_output(content: str, schema: dict) -> list[str]:
 
 
 def _validate(data: Any, schema: dict, path: str) -> list[str]:
-    errors = []
     schema_type = schema.get("type")
-
     if schema_type == "object":
-        if not isinstance(data, dict):
-            return [f"{path}: expected object, got {type(data).__name__}"]
-        for key in set(schema.get("required", [])):
-            if key not in data:
-                errors.append(f"{path}.{key}: required field missing")
-        for key, prop_schema in schema.get("properties", {}).items():
-            if key in data:
-                errors.extend(_validate(data[key], prop_schema, f"{path}.{key}"))
+        return _validate_object(data, schema, path)
+    if schema_type == "array":
+        return _validate_array(data, schema, path)
+    if schema_type in SCALAR_TYPES:
+        return _validate_scalar(data, schema, path)
+    return []
 
-    elif schema_type == "array":
-        if not isinstance(data, list):
-            return [f"{path}: expected array, got {type(data).__name__}"]
-        for i, item in enumerate(data):
-            errors.extend(_validate(item, schema.get("items", {}), f"{path}[{i}]"))
 
-    elif schema_type in SCALAR_TYPES:
-        # In Python True is an int, but it is not a JSON integer.
-        is_bool_as_integer = schema_type == "integer" and isinstance(data, bool)
-        if is_bool_as_integer or not isinstance(data, SCALAR_TYPES[schema_type]):
-            errors.append(f"{path}: expected {schema_type}, got {type(data).__name__}")
-        enum = schema.get("enum")
-        if schema_type == "string" and enum and data not in enum:
-            errors.append(f"{path}: value must be one of {enum}")
+def _wrong_type(data: Any, expected: str, path: str) -> str:
+    return f"{path}: expected {expected}, got {type(data).__name__}"
 
+
+def _validate_object(data: Any, schema: dict, path: str) -> list[str]:
+    if not isinstance(data, dict):
+        return [_wrong_type(data, "object", path)]
+    errors = [f"{path}.{key}: required field missing" for key in schema.get("required", []) if key not in data]
+    for key, prop_schema in schema.get("properties", {}).items():
+        if key in data:
+            errors += _validate(data[key], prop_schema, f"{path}.{key}")
+    return errors
+
+
+def _validate_array(data: Any, schema: dict, path: str) -> list[str]:
+    if not isinstance(data, list):
+        return [_wrong_type(data, "array", path)]
+    item_schema = schema.get("items", {})
+    return [error for i, item in enumerate(data) for error in _validate(item, item_schema, f"{path}[{i}]")]
+
+
+def _validate_scalar(data: Any, schema: dict, path: str) -> list[str]:
+    errors, expected = [], schema["type"]
+    # In Python True is an int, but it is not a JSON integer.
+    is_bool_as_integer = expected == "integer" and isinstance(data, bool)
+    if is_bool_as_integer or not isinstance(data, SCALAR_TYPES[expected]):
+        errors.append(_wrong_type(data, expected, path))
+    allowed = schema.get("enum")
+    if expected == "string" and allowed and data not in allowed:
+        errors.append(f"{path}: value must be one of {allowed}")
     return errors
 
 

@@ -11,8 +11,6 @@ from ..config import Settings
 from ..deps import get_settings
 from ..roles import READ, Session
 
-AI_SERVICE_URL = "http://ai-service:8000"
-
 router = APIRouter(prefix="/api/playground", tags=["playground"])
 
 
@@ -28,15 +26,11 @@ async def playground_completions(
     session: Session = Depends(require_tenant(READ)),
     settings: Settings = Depends(get_settings),
 ):
-    headers = {"X-Tomato-Tenant": str(session.tenant_id)}
-    if settings.internal_token:
-        headers["X-Tomato-Internal-Token"] = settings.internal_token
-
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
-            f"{AI_SERVICE_URL}/v1/chat/completions",
+            f"{settings.ai_service_url}/v1/chat/completions",
             json=body.model_dump(),
-            headers=headers,
+            headers={"X-Tomato-Tenant": str(session.tenant_id), "X-Tomato-Internal-Token": settings.internal_token},
         )
 
     if resp.status_code >= 400:

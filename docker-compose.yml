@@ -40,7 +40,7 @@ services:
     environment:
       POSTGRES_USER: tomato_owner
       POSTGRES_DB: tomato
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-15432}:5432"
     volumes:
@@ -57,7 +57,7 @@ services:
     image: pgvector/pgvector:pg17
     environment:
       PGUSER: replicator
-      PGPASSWORD: ${REPLICATOR_PASSWORD:-localdev}
+      PGPASSWORD: ${REPLICATOR_PASSWORD:?set REPLICATOR_PASSWORD in .env}
     command:
       - "bash"
       - "-c"
@@ -90,11 +90,11 @@ services:
     command: ["sh", "/db/init.sh"]
     environment:
       DATABASE_ADMIN_URL: postgresql://tomato_owner@postgres/tomato
-      PGPASSWORD: ${POSTGRES_PASSWORD:-localdev}
-      PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:-localdev}
-      AI_DB_PASSWORD: ${AI_DB_PASSWORD:-localdev}
-      READONLY_DB_PASSWORD: ${READONLY_DB_PASSWORD:-localdev}
-      REPLICATOR_PASSWORD: ${REPLICATOR_PASSWORD:-localdev}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:?set PLATFORM_DB_PASSWORD in .env}
+      AI_DB_PASSWORD: ${AI_DB_PASSWORD:?set AI_DB_PASSWORD in .env}
+      READONLY_DB_PASSWORD: ${READONLY_DB_PASSWORD:?set READONLY_DB_PASSWORD in .env}
+      REPLICATOR_PASSWORD: ${REPLICATOR_PASSWORD:?set REPLICATOR_PASSWORD in .env}
     volumes:
       - ./db:/db:ro
     depends_on:
@@ -151,12 +151,11 @@ services:
       - "127.0.0.1:${AI_SERVICE_PORT:-8000}:8000"
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
-      TOMATO_DATABASE_URL: postgresql://tomato_ai:${AI_DB_PASSWORD:-localdev}@postgres:5432/tomato
+      TOMATO_DATABASE_URL: postgresql://tomato_ai:${AI_DB_PASSWORD:?set AI_DB_PASSWORD in .env}@postgres:5432/tomato
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       TOMATO_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       TOMATO_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       TOMATO_GROQ_API_KEY: ${GROQ_API_KEY:-}
-      TOMATO_GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
       TOMATO_MOCK_PROVIDER_URL: http://mock-provider:9000
       TOMATO_LLAMACPP_BASE_URL: ${LLAMACPP_BASE_URL:-http://llamacpp:8787/v1}
       TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-gemini}
@@ -182,11 +181,11 @@ services:
     build: ./services/platform
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
-      TOMATO_DATABASE_URL: postgresql://tomato_platform:${PLATFORM_DB_PASSWORD:-localdev}@postgres:5432/tomato
+      TOMATO_DATABASE_URL: postgresql://tomato_platform:${PLATFORM_DB_PASSWORD:?set PLATFORM_DB_PASSWORD in .env}@postgres:5432/tomato
       TOMATO_JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
       # The exact address in the browser. Any other origin gets a 403 at login.
       TOMATO_PORTAL_ORIGIN: ${PORTAL_ORIGIN:-http://localhost:${ADMIN_UI_PORT:-3000}}
-      TOMATO_COOKIE_SECURE: "false"  # plain HTTP on localhost only
+      TOMATO_COOKIE_SECURE: ${COOKIE_SECURE:-false}  # true once the portal is on HTTPS
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
       TOMATO_GATEWAY_URL: http://gateway:8080
@@ -235,7 +234,7 @@ services:
     build: ./services/mcp-service
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
-      TOMATO_DATABASE_URL: postgresql://tomato_readonly:${READONLY_DB_PASSWORD:-localdev}@postgres-readonly:5432/tomato
+      TOMATO_DATABASE_URL: postgresql://tomato_readonly:${READONLY_DB_PASSWORD:?set READONLY_DB_PASSWORD in .env}@postgres-readonly:5432/tomato
       TOMATO_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
     ports:
       - "127.0.0.1:${MCP_SERVICE_PORT:-8002}:8002"

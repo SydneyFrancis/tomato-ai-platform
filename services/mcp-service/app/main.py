@@ -7,25 +7,14 @@ Exposes two interfaces:
 
 import json
 import logging
+import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request
 
 from .config import Settings
 from .database import connect
-from .tools import (
-    TOOL_DEFINITIONS,
-    get_analytics,
-    get_eval_results,
-    get_experiment_metrics,
-    get_team_stats,
-    get_traces,
-    list_tables,
-    nl_to_sql,
-    sql_query,
-)
-
-TRACE_FILTERS = next(td for td in TOOL_DEFINITIONS if td["name"] == "get_traces")["parameters"]["properties"]
+from .tools import TOOLS, ToolContext, call_tool
 
 log = logging.getLogger(__name__)
 
@@ -35,8 +24,7 @@ settings = Settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with connect(settings.database_url, settings.redis_url) as (session_factory, rdb):
-        app.state.sf = session_factory
-        app.state.rdb = rdb
+        app.state.tools = ToolContext(session_factory, rdb, settings)
         log.info("mcp-service ready (read-only postgres + redis)")
         yield
 
@@ -45,11 +33,9 @@ app = FastAPI(title="Tomato MCP Service", lifespan=lifespan)
 
 
 def _check_token(authorization: str | None) -> None:
-    if not settings.internal_token:
-        return
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "missing authorization")
-    if authorization[7:] != settings.internal_token:
+    if not secrets.compare_digest(authorization[7:].encode(), settings.internal_token.encode()):
         raise HTTPException(403, "invalid token")
 
 
@@ -63,7 +49,7 @@ async def health():
 @app.get("/tools")
 async def list_tools(authorization: str | None = Header(None)):
     _check_token(authorization)
-    return {"tools": TOOL_DEFINITIONS}
+    return {"tools": [{"name": t.name, "description": t.description, "parameters": t.parameters} for t in TOOLS.values()]}
 
 
 @app.post("/tools/{tool_name}")
@@ -74,7 +60,7 @@ async def invoke_tool(
 ):
     _check_token(authorization)
     body = await request.json() if await request.body() else {}
-    return await _dispatch(tool_name, body)
+    return await call_tool(app.state.tools, tool_name, body)
 
 
 # ── MCP JSON-RPC endpoint ──────────────────────────────────────────
@@ -95,11 +81,10 @@ async def mcp_jsonrpc(request: Request, authorization: str | None = Header(None)
         })
     if method == "tools/list":
         return _jsonrpc_ok(req_id, {"tools": [
-            {"name": td["name"], "description": td["description"], "inputSchema": td["parameters"]}
-            for td in TOOL_DEFINITIONS
+            {"name": t.name, "description": t.description, "inputSchema": t.parameters} for t in TOOLS.values()
         ]})
     if method == "tools/call":
-        result = await _dispatch(params.get("name", ""), params.get("arguments", {}))
+        result = await call_tool(app.state.tools, params.get("name", ""), params.get("arguments", {}))
         return _jsonrpc_ok(req_id, {
             "content": [{"type": "text", "text": json.dumps(result, default=str)}],
         })
@@ -114,36 +99,3 @@ def _jsonrpc_ok(req_id, result):
 
 def _jsonrpc_error(req_id, code, message):
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
-
-
-# ── Tool dispatch ───────────────────────────────────────────────────
-
-async def _dispatch(tool_name: str, params: dict):
-    sf = app.state.sf
-    rdb = app.state.rdb
-    if tool_name == "sql_query":
-        return await sql_query(sf, params.get("query", ""), params.get("tenant_id"), params.get("limit", 50))
-    if tool_name == "list_tables":
-        return await list_tables(sf)
-    if tool_name == "get_traces":
-        return await get_traces(rdb, **{name: params[name] for name in TRACE_FILTERS if name in params})
-    if tool_name == "get_analytics":
-        return await get_analytics(rdb, params.get("tenant_id", 0), params.get("window_seconds", 3600))
-    if tool_name == "get_eval_results":
-        return await get_eval_results(sf, params.get("tenant_id", 0), params.get("run_id"), params.get("limit", 50))
-    if tool_name == "get_team_stats":
-        tid = params.get("tenant_id")
-        if tid is None:
-            return {"error": "tenant_id is required"}
-        return await get_team_stats(sf, rdb, tid)
-    if tool_name == "nl_to_sql":
-        return await nl_to_sql(
-            sf, settings.ai_service_url, settings.internal_token, params.get("question", ""), params.get("tenant_id"),
-        )
-    if tool_name == "get_experiment_metrics":
-        tid = params.get("tenant_id")
-        eid = params.get("experiment_id")
-        if tid is None or eid is None:
-            return {"error": "tenant_id and experiment_id are required"}
-        return await get_experiment_metrics(sf, tid, eid)
-    return {"error": f"unknown tool: {tool_name}"}

@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from .store import Store
+from .stores import EvalStore, PromptStore
 
 log = logging.getLogger(__name__)
 
@@ -160,33 +160,35 @@ class _Gateway:
         )
 
 
-async def run_eval(store: Store, gateway_url: str, tenant_id: int, run_id: str, spec: EvalSpec) -> None:
+async def run_eval(
+    prompts: PromptStore, evals: EvalStore, gateway_url: str, tenant_id: int, run_id: str, spec: EvalSpec,
+) -> None:
     try:
-        dataset = await store.get_dataset(tenant_id, spec.dataset_id)
+        dataset = await evals.get_dataset(tenant_id, spec.dataset_id)
         if not dataset:
-            await store.finish_eval_run(tenant_id, run_id, "The dataset does not exist any more")
+            await evals.finish_eval_run(tenant_id, run_id, "The dataset does not exist any more")
             return
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
             gateway = _Gateway(client, gateway_url, spec.api_key)
             for case_index, case in enumerate(dataset["cases"]):
                 for version in spec.versions:
-                    async for result in _run_case(store, gateway, tenant_id, spec, case, version):
-                        await store.append_eval_result(
+                    async for result in _run_case(prompts, gateway, tenant_id, spec, case, version):
+                        await evals.append_eval_result(
                             tenant_id, run_id, {"case_index": case_index, "version": version, **result},
                         )
-        await store.finish_eval_run(tenant_id, run_id)
+        await evals.finish_eval_run(tenant_id, run_id)
     except Exception as exc:
         log.exception("eval run %s failed", run_id)
-        await store.finish_eval_run(tenant_id, run_id, f"{type(exc).__name__}: {exc}")
+        await evals.finish_eval_run(tenant_id, run_id, f"{type(exc).__name__}: {exc}")
 
 
 async def _run_case(
-    store: Store, gateway: _Gateway, tenant_id: int, spec: EvalSpec, case: dict, version: int,
+    prompts: PromptStore, gateway: _Gateway, tenant_id: int, spec: EvalSpec, case: dict, version: int,
 ) -> AsyncIterator[dict[str, Any]]:
     """One result for each model."""
     variables = case.get("variables", case.get("input", {}))
     expected = case.get("expected", "")
-    prompt = await store.render_prompt(tenant_id, spec.prompt_id, variables, version)
+    prompt = await prompts.render_prompt(tenant_id, spec.prompt_id, variables, version)
     if prompt is None:
         yield {"model": "", "error": f"prompt version {version} not found"}
         return

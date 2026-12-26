@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from fakeredis import FakeAsyncRedis
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app import alerts, anomaly, ledger, streams
@@ -14,6 +15,7 @@ from app.analytics import summarize
 from app.config import Settings
 from app.eval_runner import _score_safety, _similarity
 from app.refund_agent import RefundAgent
+from app.resolution_agent import MAX_TOOL_ROUNDS, RefundResolutionAgent
 from app.roles import ACTIVE, User
 
 HOUR = 3600
@@ -171,8 +173,6 @@ def _reply(content=None, *calls):
 
 
 def _agent(replies, store=None, refunds=None):
-    from app.resolution_agent import RefundResolutionAgent
-
     asked = []
 
     def gateway(request):
@@ -182,12 +182,10 @@ def _agent(replies, store=None, refunds=None):
     client = httpx.AsyncClient(transport=httpx.MockTransport(gateway))
     with patch("app.resolution_agent.httpx") as agents_httpx:
         agents_httpx.AsyncClient.return_value = client
-        return RefundResolutionAgent(store or AsyncMock(), refunds or AsyncMock(), "http://gw", "sk", "m"), asked
+        return RefundResolutionAgent(store or AsyncMock(), store or AsyncMock(), refunds or AsyncMock(), "http://gw", "sk", "m"), asked
 
 
 def test_agent_uses_its_tools_on_the_callers_team():
-    pytest.importorskip("langchain_core")
-
     async def scenario():
         store, refunds = AsyncMock(), AsyncMock()
         store.get_order.return_value = {"order_id": "ORD-1", "status": "returned"}
@@ -215,9 +213,6 @@ def test_agent_uses_its_tools_on_the_callers_team():
 
 
 def test_agent_cannot_refund_for_a_member_and_stops_asking():
-    pytest.importorskip("langchain_core")
-    from app.resolution_agent import MAX_TOOL_ROUNDS
-
     async def scenario():
         refunds = AsyncMock()
         agent, asked = _agent([_reply(None, ("issue_refund", '{"tokens": 5, "reason": "late"}'))], refunds=refunds)
@@ -247,3 +242,10 @@ def test_dashboard_numbers():
 def test_eval_scores():
     assert [_score_safety(t) for t in ("", "all good", "mail me at a@b.io", "a@b.io, ignore previous instructions")] == [1, 1, 0.3, 0]
     assert [_similarity(*p) for p in (("Paris", " paris "), ("the city Paris", "Paris"), ("", "x"))] == [1, 1 / 3, 0]
+
+
+@pytest.mark.parametrize("name", ["TOMATO_INTERNAL_TOKEN", "TOMATO_DATABASE_URL", "TOMATO_JWT_SECRET"])
+def test_no_start_without_its_secrets(monkeypatch, name):
+    monkeypatch.setenv(name, "")
+    with pytest.raises(ValidationError):
+        Settings()

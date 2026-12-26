@@ -22,15 +22,15 @@ import time
 import redis.asyncio as aioredis
 
 from .redis_keys import TRACE_STREAM, key, parse_trace
-from .store import Store
+from .stores import TeamStore
 
 REFUNDABLE_STATUSES = {500, 502}
 
 
 class RefundAgent:
-    def __init__(self, redis: aioredis.Redis, store: Store):
+    def __init__(self, redis: aioredis.Redis, teams: TeamStore):
         self.r = redis
-        self._store = store
+        self._teams = teams
 
     async def scan_and_refund(self, tenant_id: int, count: int = 200) -> list[dict]:
         """Scan one tenant's recent traces for refundable errors and issue refunds."""
@@ -72,7 +72,7 @@ class RefundAgent:
     async def _issue_refund(self, tenant_id: int, trace_id: str, request_id: str,
                             tokens: int, reason: str) -> dict:
         """Add the refund to the ledger and take the tokens off the budget."""
-        await self._store.record_usage(tenant_id, "refund", f"{trace_id}-{secrets.token_hex(4)}", tokens=tokens, reason=reason)
+        await self._teams.record_usage(tenant_id, "refund", f"{trace_id}-{secrets.token_hex(4)}", tokens=tokens, reason=reason)
         bud_key = key("bud", tenant_id)
         new_tok = await self.r.hincrby(bud_key, "tok_used", -tokens)
         if new_tok < 0:

@@ -184,20 +184,20 @@ Status is what answered on the live server on 26 Dec 2026, one request per model
 ```bash
 git clone https://github.com/SydneyFrancis/tomato-ai-platform.git
 cd tomato-ai-platform
-cp .env.example .env
+cp .env.example .env && chmod 600 .env
 ```
 
 Fill in `.env`:
 
 ```bash
-INTERNAL_TOKEN=<any-long-random-string>           # gateway <-> ai-service shared secret
+INTERNAL_TOKEN=<openssl rand -hex 32>              # shared by the internal services
 JWT_SECRET=<openssl rand -hex 32>                  # signs portal sessions (32+ chars required)
 POSTGRES_PASSWORD=<openssl rand -hex 24>           # DB owner password
 PLATFORM_DB_PASSWORD=<openssl rand -hex 24>        # platform service DB login
 AI_DB_PASSWORD=<openssl rand -hex 24>              # ai-service DB login
 READONLY_DB_PASSWORD=<openssl rand -hex 24>        # mcp-service DB login
 REPLICATOR_PASSWORD=<openssl rand -hex 24>         # read replica streaming login
-TOMATO_TEST_HOOKS=1                                # local only: enables eval test helpers
+TOMATO_TEST_HOOKS=true                             # local only: enables eval test helpers
 OPENAI_API_KEY=sk-...                              # optional, for real OpenAI calls
 GEMINI_API_KEY=AIza...                             # optional, for real Gemini calls
 ```
@@ -262,17 +262,26 @@ Open [http://localhost:3000](http://localhost:3000) and use the printed link to 
 
 ## Configuration
 
-All configuration is via environment variables. See [`.env.example`](.env.example) for the full list.
+All configuration is via environment variables. Nothing secret is in the repository:
+
+| What | Where it lives |
+|------|----------------|
+| Secrets | `.env` on the machine that runs the stack, never committed. No defaults: compose and the services stop with a message when one is missing |
+| Settings and toggles | The same `.env`. Defaults are in `docker-compose.yml` and in each service's `config` module |
+| Settings a team can change (limits, policies, blocked topics, prices, experiments) | Postgres, through the portal |
+| Fixed values (time windows, thresholds, prefixes) | Named constants in the code |
+
+[`.env.example`](.env.example) has the full list, grouped the same way.
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `INTERNAL_TOKEN` | Yes | Shared secret between gateway and ai-service |
+| `INTERNAL_TOKEN` | Yes | Shared secret of the internal services, and the Bearer token of the MCP service |
 | `JWT_SECRET` | Yes | Signs portal session JWTs (min 32 characters) |
-| `POSTGRES_PASSWORD` | Set it | PostgreSQL owner (`tomato_owner`) password. All five database passwords fall back to `localdev` |
-| `PLATFORM_DB_PASSWORD` | Set it | Platform service DB login password |
-| `AI_DB_PASSWORD` | Set it | AI service DB login password |
-| `READONLY_DB_PASSWORD` | Set it | MCP service DB login password (read replica) |
-| `REPLICATOR_PASSWORD` | Set it | Streaming replication login password |
+| `POSTGRES_PASSWORD` | Yes | PostgreSQL owner (`tomato_owner`) password |
+| `PLATFORM_DB_PASSWORD` | Yes | Platform service DB login password |
+| `AI_DB_PASSWORD` | Yes | AI service DB login password |
+| `READONLY_DB_PASSWORD` | Yes | MCP service DB login password (read replica) |
+| `REPLICATOR_PASSWORD` | Yes | Streaming replication login password |
 | `DEFAULT_PROVIDER` | No | Provider for model names no rule matches (default: `gemini`; if it has no key, the next configured provider answers) |
 | `OPENAI_API_KEY` | No | OpenAI API key (for `gpt-*` models) |
 | `GEMINI_API_KEY` | No | Google Gemini API key (for `gemini-*` models) |
@@ -282,7 +291,8 @@ All configuration is via environment variables. See [`.env.example`](.env.exampl
 | `AI_WORKERS` | No | ai-service processes (default: `4`). Each has up to 5 database connections; keep the total below `max_connections` |
 | `AGENT_API_KEY` | No | Team API key the refund agent uses to call the gateway. Without it `/api/agent/chat` returns 503 |
 | `PORTAL_ORIGIN` | No | Exact browser address of the admin portal. Changes sent from any other origin get a 403 (default: `http://localhost:3000`) |
-| `TOMATO_TEST_HOOKS` | No | Set to `1` to enable `/api/eval/team` and `/api/eval/providers` |
+| `COOKIE_SECURE` | No | `true` once the portal is on HTTPS (default: `false`) |
+| `TOMATO_TEST_HOOKS` | No | Set to `true` to enable `/api/eval/team` and `/api/eval/providers` |
 | `GATEWAY_PORT` | No | Host port mapped to the gateway (default: `8080`) |
 | `LOG_LEVEL` | No | Log verbosity: `debug`, `info`, `warn`, `error` (default: `info`) |
 
@@ -411,7 +421,7 @@ Session-based (JWT cookie from `POST /api/auth/login`). Every route and the acce
 
 </details>
 
-### Test hooks (only when `TOMATO_TEST_HOOKS=1`)
+### Test hooks (only when `TOMATO_TEST_HOOKS=true`)
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -494,13 +504,13 @@ sleep 5 && docker exec tomato-test-db sh /db/init.sh
 
 | Suite | Command | Needs | Tests | Coverage |
 |-------|---------|-------|-------|----------|
-| ai-service | `python -m pytest tests/ai-service` | nothing | 109 | 98% |
-| platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 153 | 94% |
-| mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 13 | 91% |
+| ai-service | `python -m pytest tests/ai-service` | nothing | 111 | 98% |
+| platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 156 | 94% |
+| mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 15 | 91% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |
 | Gateway | `TEST_REDIS_URL=redis://host:port/15 go test -race ./...` | Redis; **empties that database and number 14** | 49 | 87% |
 | Mock provider | `go test ./...` | nothing | 13 | 68% |
-| End to end | `python -m pytest tests/e2e_test.py` | the running stack with `TOMATO_TEST_HOOKS=1` | 27 | every public API, 50 parallel requests |
+| End to end | `python -m pytest tests/e2e_test.py` | the running stack with `TOMATO_TEST_HOOKS=true` | 27 | every public API, 50 parallel requests |
 
 Without `TEST_POSTGRES` or `TEST_REDIS_URL` the tests that need them are skipped. Never point them at a database you
 want to keep. CI (`.github/workflows/ci.yml`) runs everything except the end-to-end suite.
@@ -549,13 +559,13 @@ tomato-ai-platform/
 │   │   └── health_checker.py otel_exporter.py tokens.py schemas.py config.py main.py
 │   ├── platform/app/             # Python: portal API and background workers
 │   │   ├── routes/               #   One module per resource
-│   │   ├── store.py user_store.py #  Teams, keys, prompts, evals / users, roles, audit
+│   │   ├── stores/               #   All SQL, one store per subject: teams, keys, prompts, evals, users, ...
 │   │   ├── auth.py roles.py deps.py # Sessions, permissions
 │   │   ├── streams.py ledger.py alerts.py anomaly.py # Workers: charges, budget emails, spend spikes
 │   │   ├── eval_runner.py analytics.py
 │   │   ├── refund_agent.py resolution_agent.py agent_tools.py
 │   │   └── create_admin.py create_demo.py # Command line tools
-│   ├── mcp-service/app/          # Python: MCP server, read only
+│   ├── mcp-service/app/          # Python: MCP server, read only. tools.py: each tool is a function under @tool
 │   ├── admin-ui/src/             # React, TypeScript, Tailwind CSS
 │   └── mock-provider/            # Go: predictable provider for tests
 ├── db/
@@ -609,12 +619,14 @@ time, and partial indexes for experiments and trace ids.
 | API gateway | One entry point for keys, limits and budgets, in front of all providers |
 | Control plane / data plane | platform writes settings to Postgres and copies them to Redis; the gateway only reads Redis |
 | Adapter | `OpenAIProvider`: every provider speaks the OpenAI format, so one client serves all of them |
-| Strategy | Routing policies: `default`, `cheapest`, `fastest`, `quality` |
+| Strategy | Routing policies, each a ranking of the providers: `default`, `cheapest`, `fastest`, `quality` |
 | Circuit breaker, retry, fallback | A provider that fails 5 times is skipped for 30 s, then gets one trial request. The state is in Redis, so all processes share it |
 | Cache-aside | Semantic cache in ai-service |
-| Repository | `Store` and `UserStore` hold all SQL of the portal |
+| Repository | `platform/app/stores`: one store per subject (teams, keys, prompts, ...) holds all SQL of the portal |
+| Template method | `CachedStore`: a store whose rows the gateway reads from Redis must say how to `sync()` them |
+| Registry | `@tool` in mcp-service: a tool's name, schema and function are declared in one place |
 | Producer / consumer | Redis Streams between requests and slow work: traces, charges, alerts |
-| Dependency injection | FastAPI `Depends` for sessions, roles and stores |
+| Dependency injection | `Services.create()` builds everything once; FastAPI `Depends` gives each route only the stores it uses |
 
 ### Why Go for the gateway?
 
@@ -710,7 +722,8 @@ safety net. Redis keys contain the tenant number.
 
 ### Secrets management
 
-- All secrets come from environment variables. `.env` is in `.gitignore`.
+- All secrets come from environment variables, and `.env` is in `.gitignore`. None has a default: a service does not start without the ones it needs.
+- The internal token is compared in constant time.
 - Database passwords are set via `\getenv` in psql (never in a process list).
 - The `hide_input_in_errors: True` setting in Pydantic prevents leaking config values in validation errors.
 

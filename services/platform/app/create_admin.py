@@ -14,7 +14,7 @@ import sys
 
 from .config import Settings
 from .database import connect
-from .user_store import UserStore
+from .stores import UserStore
 from .roles import ACTIVE
 from .routes.users import EMAIL_PATTERN, link_url
 

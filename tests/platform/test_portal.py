@@ -389,10 +389,10 @@ def test_teams_are_numbered_and_names_are_only_labels(admin):
     assert (first["tenant_id"], first["name"]) == (3, "") and (again["tenant_id"], again["name"]) == (4, "search")
     key = admin.post("/api/teams/4/keys", json={}).json()
     assert key["api_key"].startswith("sk-4-") and key["tenant_id"] == 4
-    assert run(admin, app.state.services.store.r.hgetall, "tenants") == {"1": "search", "2": "ads", "3": "", "4": "search"}
+    assert run(admin, app.state.services.teams.r.hgetall, "tenants") == {"1": "search", "2": "ads", "3": "", "4": "search"}
 
     async def values():
-        r = app.state.services.store.r
+        r = app.state.services.teams.r
         return [v for k in await r.keys("*") if k != "tenants" and await r.type(k) == "hash" for v in (await r.hgetall(k)).values()]
     assert "search" not in run(admin, values)
 
@@ -431,7 +431,7 @@ def test_who_created_a_key_is_recorded(admin, join):
 
 
 def test_demo_account(admin):
-    password = run(admin, create_demo, app.state.services.store, app.state.services.users, view_all=False)
+    password = run(admin, create_demo, app.state.services, view_all=False)
     demo = _as(admin)
     assert login(demo, DEMO_EMAIL, password).status_code == 200
     demo_team = demo.get("/api/auth/me").json()["tenant_id"]
@@ -440,7 +440,7 @@ def test_demo_account(admin):
     assert ACTIONS["read"](demo, SEARCH, "").status_code == 404
     assert demo.get(f"/api/teams/{demo_team}").json()["inr_limit_micro"] == DEMO_INR_LIMIT_MICRO
     assert demo.get("/api/dashboard/stats").json()["total_teams"] == 1
-    again = run(admin, create_demo, app.state.services.store, app.state.services.users, view_all=True)
+    again = run(admin, create_demo, app.state.services, view_all=True)
     assert login(_as(admin), DEMO_EMAIL, password).status_code == 401
     demo = _as(admin)
     assert login(demo, DEMO_EMAIL, again).status_code == 200
@@ -464,8 +464,8 @@ def two_tenants(admin, join):
             started = c.post("/api/eval-runs", json=EVAL_RUN)
         assert started.status_code == 200, started.text
         assert tenant in (*run_eval.call_args.args, *run_eval.call_args.kwargs.values())
-        run(admin, app.state.services.store.append_eval_result, tenant, started.json()["run_id"], {"version": 1, "model": label})
-        run(admin, app.state.services.store.r.xadd, key("trace.events", tenant), {
+        run(admin, app.state.services.evals.append_eval_result, tenant, started.json()["run_id"], {"version": 1, "model": label})
+        run(admin, app.state.services.teams.r.xadd, key("trace.events", tenant), {
             "data": json.dumps({"tenant_id": tenant, "status": 200, "latency_ms": 5, "ts": time.time()}),
         })
         run(admin, app.state.services.refund_agent.manual_refund, tenant, 1, label)
@@ -524,9 +524,9 @@ def test_changes_stay_in_the_session_tenant(two_tenants, admin):
     assert user.post("/api/prompts/greet/promote", json={"version": 1}).status_code == 200
     user.post("/api/datasets", json={"dataset_id": "new", "name": "n", "prompt_id": "greet", "cases": [{}]})
     for tenant, versions, active, datasets in ((SEARCH, 2, 1, 2), (ADS, 1, 1, 1), (PLATFORM, 1, 1, 1)):
-        assert len(run(admin, app.state.services.store.list_prompt_versions, tenant, "greet")) == versions
-        assert run(admin, app.state.services.store.get_prompt, tenant, "greet")["active_version"] == active
-        assert len(run(admin, app.state.services.store.list_datasets, tenant)) == datasets
+        assert len(run(admin, app.state.services.prompts.list_prompt_versions, tenant, "greet")) == versions
+        assert run(admin, app.state.services.prompts.get_prompt, tenant, "greet")["active_version"] == active
+        assert len(run(admin, app.state.services.evals.list_datasets, tenant)) == datasets
 
 
 def test_prompts_and_datasets_exist_only_in_their_own_tenant(admin, join):
@@ -585,13 +585,13 @@ def test_user_without_a_team_can_sign_in_but_sees_nothing(admin, join):
 
 def test_every_tenant_table_is_named_after_its_tenant(two_tenants, admin):
     not_tenant_owned = ("tenants", "apikey:", "price:", "login_fail", "budget.alerts", "budget.anomalies", "usage.events")
-    keys = [k for k in run(admin, app.state.services.store.r.keys, "*") if not k.startswith(not_tenant_owned)]
+    keys = [k for k in run(admin, app.state.services.teams.r.keys, "*") if not k.startswith(not_tenant_owned)]
     assert keys and all(k.split(":")[1] in (str(ADS), str(SEARCH), str(PLATFORM)) for k in keys), keys
 
 
 def test_login_limit_per_address(admin):
-    with patch("app.user_store.MAX_FAILURES_PER_IP", 3):
-        run(admin, app.state.services.store.r.delete, "login_fail_ip:testclient")
+    with patch("app.stores.users.MAX_FAILURES_PER_IP", 3):
+        run(admin, app.state.services.teams.r.delete, "login_fail_ip:testclient")
         statuses = [login(_as(admin), f"u{i}@x.io").status_code for i in range(4)]
     assert statuses == [401, 401, 401, 429]
 
@@ -600,7 +600,7 @@ def test_login_limit_per_address(admin):
 
 def ledger(admin, tenant):
     async def read():
-        async with app.state.services.store.Session(PLATFORM) as session:
+        async with app.state.services.teams.Session(PLATFORM) as session:
             events = await session.execute(text(
                 "SELECT kind, tokens, cost_micro, reason FROM usage_events WHERE tenant_id = :t ORDER BY created_at"), {"t": tenant})
             total = await session.execute(text("SELECT tok_used, inr_used_micro FROM budgets WHERE tenant_id = :t"), {"t": tenant})
@@ -609,13 +609,13 @@ def ledger(admin, tenant):
 
 
 def test_charges_refunds_and_resets_are_in_the_ledger(admin):
-    store = app.state.services.store
+    services = app.state.services
     key_id = admin.post(f"/api/teams/{SEARCH}/keys", json={}).json()["key_id"]
     charge = {"tenant_id": SEARCH, "request_id": "req_1", "key_id": key_id, "model": "m", "tokens": 100, "cost_micro": 40}
     for _ in range(2):  # delivered twice, counted once
-        run(admin, store.r.xadd, "usage.events", charge)
+        run(admin, services.teams.r.xadd, "usage.events", charge)
     for _ in range(50):
-        if run(admin, store.r.xinfo_groups, "usage.events")[0]["entries-read"] == 2:
+        if run(admin, services.teams.r.xinfo_groups, "usage.events")[0]["entries-read"] == 2:
             break
         time.sleep(0.1)
     time.sleep(0.2)
@@ -624,8 +624,8 @@ def test_charges_refunds_and_resets_are_in_the_ledger(admin):
     assert admin.post(f"/api/refunds/{SEARCH}", json={"tokens": -30}).status_code == 422
     assert ledger(admin, SEARCH)[1] == (70, 40)
 
-    run(admin, store.r.delete, f"bud:{SEARCH}")  # Redis lost its data
-    run(admin, store.sync_all_to_redis)
+    run(admin, services.teams.r.delete, f"bud:{SEARCH}")  # Redis lost its data
+    run(admin, services.sync_to_redis)
     assert admin.get(f"/api/teams/{SEARCH}/budget").json()["tok_used"] == 70
 
     assert admin.post(f"/api/teams/{SEARCH}/budget/reset").status_code == 200
@@ -695,7 +695,7 @@ def test_a_failed_eval_run_says_why(admin):
     admin.post("/api/auth/switch", json={"tenant_id": SEARCH})
     admin.post("/api/prompts", json={"prompt_id": "greet", "name": "n", "template": "t"})
     admin.post("/api/datasets", json={"dataset_id": "d", "name": "n", "prompt_id": "greet", "cases": [{"a": 1}]})
-    with patch.object(type(app.state.services.store), "render_prompt", side_effect=RuntimeError("boom")):
+    with patch.object(type(app.state.services.prompts), "render_prompt", side_effect=RuntimeError("boom")):
         run_id = admin.post("/api/eval-runs", json=EVAL_RUN).json()["run_id"]
         time.sleep(0.3)
     found = admin.get(f"/api/eval-runs/{run_id}").json()
@@ -734,7 +734,7 @@ def test_prices_reach_the_gateway(admin):
     for price in (5, 7):
         assert admin.put("/api/pricing/m", json={"in_micro_per_1k": price, "out_micro_per_1k": 9}).status_code == 200
     assert admin.get("/api/pricing").json() == [{"model": "m", "in_micro_per_1k": 7, "out_micro_per_1k": 9}]
-    stored = run(admin, app.state.services.store.r.hgetall, "price:m")
+    stored = run(admin, app.state.services.teams.r.hgetall, "price:m")
     assert stored == {"in_micro_per_1k": "7", "out_micro_per_1k": "9"}
 
 
@@ -744,7 +744,7 @@ def test_a_session_covers_one_tenant(admin):
         admin.post(f"/api/teams/{tenant}/keys", json={"rpm": 1})
 
     async def tenants_seen(tenant):
-        async with app.state.services.store.Session(tenant) as session:
+        async with app.state.services.teams.Session(tenant) as session:
             seen = []
             for _ in range(2):  # the second time in a new transaction
                 seen.append(set((await session.execute(text("SELECT tenant_id FROM api_keys"))).scalars()))

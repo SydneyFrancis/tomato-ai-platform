@@ -1,4 +1,3 @@
-const BASE = import.meta.env.VITE_API_URL || "";
 export const SIGNED_OUT_EVENT = "tomato:signed-out";
 export const TENANT_CHANGED_EVENT = "tomato:tenant-changed";
 /** The tenant id that stands for all teams. */
@@ -9,7 +8,7 @@ let shownTenant: number | null = null;
 export const setShownTenant = (tenantId: number | null) => { shownTenant = tenantId; };
 
 async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(path, {
     ...opts,
     // The session is an HttpOnly cookie, which the browser adds by itself.
     headers: {

@@ -45,10 +45,12 @@ func Load() (Config, error) {
 		PlatformServiceURL: str("PLATFORM_SERVICE_URL", defaultPlatformServiceURL),
 		LogLevel:           str("LOG_LEVEL", defaultLogLevel),
 	}
-	cfg.TestHooks = os.Getenv("TOMATO_TEST_HOOKS") == "1"
 	cfg.InternalToken = os.Getenv("INTERNAL_TOKEN")
 	if cfg.InternalToken == "" {
 		return cfg, fmt.Errorf("INTERNAL_TOKEN must be set")
+	}
+	if cfg.TestHooks, err = boolean("TOMATO_TEST_HOOKS"); err != nil {
+		return cfg, err
 	}
 	if cfg.RedisPoolSize, err = integer("REDIS_POOL_SIZE", defaultRedisPoolSize); err != nil {
 		return cfg, err
@@ -80,6 +82,19 @@ func str(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// boolean is off when the variable is not set.
+func boolean(key string) (bool, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return false, nil
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false, got %q", key, v)
+	}
+	return on, nil
 }
 
 func integer(key string, fallback int) (int, error) {

@@ -8,10 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import require_tenant
 from ..config import Settings
-from ..deps import get_settings, get_store, or_404
+from ..deps import get_evals, get_prompts, get_settings, or_404
 from ..eval_runner import EvalSpec, run_eval
-from ..store import Store
 from ..roles import READ, WRITE, Session
+from ..stores import EvalStore, PromptStore
 
 router = APIRouter(prefix="/api/eval-runs", tags=["eval-runs"])
 
@@ -38,7 +38,8 @@ def _averages(results: list[dict]) -> dict:
 async def start_eval_run(
     body: EvalSpec,
     session: Session = Depends(require_tenant(WRITE)),
-    store: Store = Depends(get_store),
+    prompts: PromptStore = Depends(get_prompts),
+    evals: EvalStore = Depends(get_evals),
     settings: Settings = Depends(get_settings),
 ):
     if not body.versions:
@@ -46,30 +47,30 @@ async def start_eval_run(
     if not body.models:
         raise HTTPException(400, "At least one model required")
 
-    or_404(await store.get_dataset(session.tenant_id, body.dataset_id), "Dataset not found")
-    or_404(await store.get_prompt(session.tenant_id, body.prompt_id), "Prompt not found")
+    or_404(await evals.get_dataset(session.tenant_id, body.dataset_id), "Dataset not found")
+    or_404(await prompts.get_prompt(session.tenant_id, body.prompt_id), "Prompt not found")
 
     run_id = f"run_{secrets.token_hex(8)}"
-    run = await store.create_eval_run(
+    run = await evals.create_eval_run(
         session.tenant_id, run_id, body.prompt_id, body.dataset_id, body.versions, body.models,
     )
-    asyncio.create_task(run_eval(store, settings.gateway_url, session.tenant_id, run_id, body))
+    asyncio.create_task(run_eval(prompts, evals, settings.gateway_url, session.tenant_id, run_id, body))
     return run
 
 
 @router.get("")
-async def list_eval_runs(session: Session = Depends(require_tenant(READ)), store: Store = Depends(get_store)):
-    return await store.list_eval_runs(session.tenant_id)
+async def list_eval_runs(session: Session = Depends(require_tenant(READ)), evals: EvalStore = Depends(get_evals)):
+    return await evals.list_eval_runs(session.tenant_id)
 
 
 @router.get("/{run_id}")
-async def get_eval_run(run_id: str, session: Session = Depends(require_tenant(READ)), store: Store = Depends(get_store)):
-    return or_404(await store.get_eval_run(session.tenant_id, run_id), "Eval run not found")
+async def get_eval_run(run_id: str, session: Session = Depends(require_tenant(READ)), evals: EvalStore = Depends(get_evals)):
+    return or_404(await evals.get_eval_run(session.tenant_id, run_id), "Eval run not found")
 
 
 @router.get("/{run_id}/summary")
-async def eval_run_summary(run_id: str, session: Session = Depends(require_tenant(READ)), store: Store = Depends(get_store)):
-    run = or_404(await store.get_eval_run(session.tenant_id, run_id), "Eval run not found")
+async def eval_run_summary(run_id: str, session: Session = Depends(require_tenant(READ)), evals: EvalStore = Depends(get_evals)):
+    run = or_404(await evals.get_eval_run(session.tenant_id, run_id), "Eval run not found")
     groups: dict[tuple[int, str], list[dict]] = defaultdict(list)
     for result in run["results"]:
         if "error" not in result:

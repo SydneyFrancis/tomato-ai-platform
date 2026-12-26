@@ -11,6 +11,7 @@ from .config import Settings
 from .database import connect
 from .deps import Services
 from .ledger import run_usage_worker
+from .resolution_agent import RefundResolutionAgent
 from .routes import (
     auth, budgets, dashboard, datasets, eval as eval_hooks, eval_runs, experiments, keys, members,
     playground, pricing, prompts, refunds, resolution, teams, users,
@@ -31,17 +32,17 @@ async def lifespan(app: FastAPI):
     async with connect(settings.database_url, settings.redis_url) as (session_factory, rdb):
         services = app.state.services = Services.create(settings, session_factory, rdb)
         log.info("syncing Postgres -> Redis cache")
-        await services.store.sync_all_to_redis()
+        await services.sync_to_redis()
         workers = [asyncio.create_task(work) for work in (
-            run_usage_worker(rdb, services.store),
+            run_usage_worker(rdb, services.teams),
             run_alert_worker(rdb, settings, services.users),
             run_anomaly_worker(rdb, settings, services.users),
         )]
         app.state.agent = None
         if settings.agent_api_key:
-            from .resolution_agent import RefundResolutionAgent
             app.state.agent = RefundResolutionAgent(
-                services.store, services.refund_agent, settings.gateway_url, settings.agent_api_key, settings.agent_model,
+                services.orders, services.teams, services.refund_agent,
+                settings.gateway_url, settings.agent_api_key, settings.agent_model,
             )
             log.info("refund resolution agent enabled (model=%s)", settings.agent_model)
         log.info("platform ready (sqlalchemy + asyncpg + redis)")

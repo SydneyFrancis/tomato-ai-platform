@@ -18,8 +18,7 @@ def _post(client, reply):
 
 
 def test_playground_runs_as_the_sessions_tenant(admin_client):
-    with patch("app.main.settings.internal_token", "secret"):
-        resp, sent = _post(admin_client, httpx.Response(200, json={"choices": []}))
+    resp, sent = _post(admin_client, httpx.Response(200, json={"choices": []}))
     assert resp.json() == {"choices": []}
     assert (sent.headers["X-Tomato-Tenant"], sent.headers["X-Tomato-Internal-Token"]) == ("0", "secret")
     assert json.loads(sent.content)["model"] == "auto"

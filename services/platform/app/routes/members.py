@@ -2,10 +2,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..auth import check_role, require_team
-from ..deps import get_store, get_users, or_404
-from ..store import Store
-from ..user_store import UserStore
+from ..deps import get_teams, get_users, or_404
 from ..roles import DISABLED, MANAGE, READ, Session
+from ..stores import TeamStore, UserStore
 from .auth import EMAIL_MAX_LENGTH
 
 router = APIRouter(prefix="/api/teams/{tenant_id}/members", tags=["members"])
@@ -30,7 +29,7 @@ async def set_member(
     tenant_id: int,
     body: SetMember,
     session: Session = Depends(require_team(MANAGE)),
-    store: Store = Depends(get_store),
+    teams: TeamStore = Depends(get_teams),
     users: UserStore = Depends(get_users),
 ):
     """Give an existing user a role on this team.
@@ -39,7 +38,7 @@ async def set_member(
     and that person may later get access to other teams.
     """
     check_role(body.role)
-    or_404(await store.get_team(tenant_id), "Team not found")
+    or_404(await teams.get_team(tenant_id), "Team not found")
     member = await users.get_by_email(body.email)
     if not member or member.status == DISABLED:
         raise HTTPException(404, "No active account with this email. Ask an admin to invite them.")

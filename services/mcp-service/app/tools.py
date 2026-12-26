@@ -1,7 +1,7 @@
-"""MCP tool implementations: read-only SQL, trace filtering, analytics, eval results.
+"""The tools: read-only SQL, traces, analytics, eval results.
 
-Each tool function takes typed parameters and returns a dict suitable for JSON
-serialisation. All database access is read-only.
+To add one, write a function under ``@tool``. It gets the ToolContext and the arguments its schema names, and returns
+a dict that can become JSON. All database access is read-only.
 """
 
 from __future__ import annotations
@@ -10,6 +10,8 @@ import json
 import re
 import time
 from collections import Counter
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -18,7 +20,7 @@ import sqlparse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from .config import MAX_SQL_ROWS, PLATFORM_TENANT, SQL_BLOCKED_KEYWORDS, TRACE_STREAM_PREFIX
+from .config import MAX_SQL_ROWS, PLATFORM_TENANT, SQL_BLOCKED_KEYWORDS, TRACE_STREAM_PREFIX, Settings
 
 NL_TO_SQL_MODEL = "qwen/qwen3.8-27b"
 NL_TO_SQL_TIMEOUT_SECONDS = 30
@@ -35,134 +37,50 @@ SCHEMA_QUERY = text("""
     ORDER BY table_name, ordinal_position
 """)
 
-TOOL_DEFINITIONS = [
-    {
-        "name": "sql_query",
-        "description": (
-            "Execute a read-only SQL query against the Tomato platform database. "
-            "Only SELECT statements are allowed. Results are limited to 100 rows. "
-            "Available tables: tenants, users, tenant_members, api_keys, model_prices, "
-            "prompts, prompt_versions, datasets, dataset_cases, eval_runs, eval_results, "
-            "audit_events, server_meta."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "SQL SELECT query to execute"},
-                "tenant_id": {"type": "integer", "description": "Tenant ID for RLS scope (optional)"},
-                "limit": {"type": "integer", "description": "Max rows to return (1-100, default 50)"},
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "list_tables",
-        "description": "List all database tables and their column schemas for query planning.",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "get_traces",
-        "description": (
-            "Read trace events from the platform's observability stream. "
-            "Supports filtering by tenant, model, provider, status code, time window, "
-            "and prompt/response content (substring match on first 200 chars). "
-            "Each trace contains: request_id, tenant_id, provider, model, policy, status, latency_ms, "
-            "prompt_tokens, completion_tokens, cost_micro (micro-INR), cache_hit, fallback, prompt_preview, "
-            "response_preview, ts."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tenant_id": {"type": "integer", "description": "Filter by tenant (0 = all tenants)"},
-                "count": {"type": "integer", "description": "Number of traces to return (default 50)"},
-                "model": {"type": "string", "description": "Filter by model name (e.g. gpt-4o-mini)"},
-                "provider": {"type": "string", "description": "Filter by provider (openai, gemini)"},
-                "status_code": {"type": "integer", "description": "Filter by HTTP status code"},
-                "since_seconds": {"type": "integer", "description": "Only traces from last N seconds"},
-                "prompt_contains": {"type": "string", "description": "Filter traces where prompt preview contains this text (case-insensitive)"},
-                "response_contains": {"type": "string", "description": "Filter traces where response preview contains this text (case-insensitive)"},
-                "trace_id": {"type": "string", "description": "Filter by trace ID to get all calls in an agentic loop"},
-            },
-        },
-    },
-    {
-        "name": "get_analytics",
-        "description": (
-            "Compute latency percentiles (p50/p95/p99), error rates, and request "
-            "distribution by model and provider over a time window."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tenant_id": {"type": "integer", "description": "Scope to tenant (0 = all)"},
-                "window_seconds": {"type": "integer", "description": "Time window in seconds (default 3600)"},
-            },
-        },
-    },
-    {
-        "name": "get_eval_results",
-        "description": (
-            "Query evaluation run results including accuracy, safety, truthfulness, "
-            "and judge scores. Optionally filter to a specific run."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tenant_id": {"type": "integer", "description": "Tenant that owns the eval runs"},
-                "run_id": {"type": "string", "description": "Specific eval run ID (optional)"},
-                "limit": {"type": "integer", "description": "Max results to return (default 50)"},
-            },
-            "required": ["tenant_id"],
-        },
-    },
-    {
-        "name": "get_team_stats",
-        "description": (
-            "Get a team's budget usage, token consumption, rate limit config, "
-            "and trace event count."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tenant_id": {"type": "integer", "description": "Team's tenant ID"},
-            },
-            "required": ["tenant_id"],
-        },
-    },
-    {
-        "name": "nl_to_sql",
-        "description": (
-            "Convert a natural language question about the platform data into SQL, "
-            "execute it, and return the results. Uses the platform's own LLM to translate. "
-            "Examples: 'How many requests did team 1 make today?', "
-            "'Which model has the highest error rate?', "
-            "'Show the top 5 most expensive requests'."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "question": {"type": "string", "description": "Natural language question about the data"},
-                "tenant_id": {"type": "integer", "description": "Tenant ID for RLS scope (optional)"},
-            },
-            "required": ["question"],
-        },
-    },
-    {
-        "name": "get_experiment_metrics",
-        "description": (
-            "Get A/B experiment metrics: per-variant request count, error rate, "
-            "latency percentiles (p50/p95), and total tokens."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tenant_id": {"type": "integer", "description": "Tenant that owns the experiment"},
-                "experiment_id": {"type": "string", "description": "Experiment ID"},
-            },
-            "required": ["tenant_id", "experiment_id"],
-        },
-    },
-]
+TOOLS: dict[str, Tool] = {}
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    """What a tool may use."""
+
+    sessions: async_sessionmaker[AsyncSession]
+    rdb: aioredis.Redis
+    settings: Settings
+
+
+@dataclass(frozen=True)
+class Tool:
+    """A tool as a model sees it, and the function behind it."""
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    run: Callable[..., Awaitable[dict[str, Any]]]
+
+
+def tool(description: str, properties: dict[str, dict] | None = None, required: tuple[str, ...] = ()) -> Callable:
+    """Register the function as a tool with its own name."""
+    parameters: dict[str, Any] = {"type": "object", "properties": properties or {}}
+    if required:
+        parameters["required"] = list(required)
+
+    def register(run: Callable) -> Callable:
+        TOOLS[run.__name__] = Tool(run.__name__, description, parameters, run)
+        return run
+
+    return register
+
+
+async def call_tool(ctx: ToolContext, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Run a tool with the arguments its schema names. Problems come back as an error the model can read."""
+    if name not in TOOLS:
+        return {"error": f"unknown tool: {name}"}
+    schema = TOOLS[name].parameters
+    known = {arg: arguments[arg] for arg in schema["properties"] if arguments.get(arg) is not None}
+    if missing := [arg for arg in schema.get("required", []) if arg not in known]:
+        return {"error": f"required: {', '.join(missing)}"}
+    return await TOOLS[name].run(ctx, **known)
 
 
 def _validate_sql(sql: str) -> str | None:
@@ -181,8 +99,23 @@ def _validate_sql(sql: str) -> str | None:
     return None
 
 
+@tool(
+    description=(
+        "Execute a read-only SQL query against the Tomato platform database. "
+        "Only SELECT statements are allowed. Results are limited to 100 rows. "
+        "Available tables: tenants, users, tenant_members, api_keys, model_prices, "
+        "prompts, prompt_versions, datasets, dataset_cases, eval_runs, eval_results, "
+        "audit_events, server_meta."
+    ),
+    properties={
+        "query": {"type": "string", "description": "SQL SELECT query to execute"},
+        "tenant_id": {"type": "integer", "description": "Tenant ID for RLS scope (optional)"},
+        "limit": {"type": "integer", "description": "Max rows to return (1-100, default 50)"},
+    },
+    required=("query",),
+)
 async def sql_query(
-    sf: async_sessionmaker[AsyncSession],
+    ctx: ToolContext,
     query: str,
     tenant_id: int | None = None,
     limit: int = 50,
@@ -198,7 +131,7 @@ async def sql_query(
         safe_tid = int(tenant_id) if tenant_id is not None else None
     except (ValueError, TypeError):
         return {"error": "tenant_id must be an integer"}
-    async with sf() as session:
+    async with ctx.sessions() as session:
         if safe_tid is not None and safe_tid > 0:
             await session.execute(
                 text("SELECT set_config('app.tenant_id', :tid, true)"),
@@ -213,9 +146,12 @@ async def sql_query(
     return {"columns": columns, "rows": rows, "row_count": len(rows)}
 
 
-async def list_tables(sf: async_sessionmaker[AsyncSession]) -> dict[str, Any]:
+@tool(
+    description="List all database tables and their column schemas for query planning.",
+)
+async def list_tables(ctx: ToolContext) -> dict[str, Any]:
     """Return all public tables and their columns."""
-    async with sf() as session:
+    async with ctx.sessions() as session:
         result = await session.execute(SCHEMA_QUERY)
         rows = result.fetchall()
     tables: dict[str, list[dict]] = {}
@@ -250,8 +186,29 @@ def _contains(event: dict, field: str, wanted: str | None) -> bool:
     return not wanted or wanted.lower() in (event.get(field) or "").lower()
 
 
+@tool(
+    description=(
+        "Read trace events from the platform's observability stream. "
+        "Supports filtering by tenant, model, provider, status code, time window, "
+        "and prompt/response content (substring match on first 200 chars). "
+        "Each trace contains: request_id, tenant_id, provider, model, policy, status, latency_ms, "
+        "prompt_tokens, completion_tokens, cost_micro (micro-INR), cache_hit, fallback, prompt_preview, "
+        "response_preview, ts."
+    ),
+    properties={
+        "tenant_id": {"type": "integer", "description": "Filter by tenant (0 = all tenants)"},
+        "count": {"type": "integer", "description": "Number of traces to return (default 50)"},
+        "model": {"type": "string", "description": "Filter by model name (e.g. gpt-4o-mini)"},
+        "provider": {"type": "string", "description": "Filter by provider (openai, gemini)"},
+        "status_code": {"type": "integer", "description": "Filter by HTTP status code"},
+        "since_seconds": {"type": "integer", "description": "Only traces from last N seconds"},
+        "prompt_contains": {"type": "string", "description": "Filter traces where prompt preview contains this text (case-insensitive)"},
+        "response_contains": {"type": "string", "description": "Filter traces where response preview contains this text (case-insensitive)"},
+        "trace_id": {"type": "string", "description": "Filter by trace ID to get all calls in an agentic loop"},
+    },
+)
 async def get_traces(
-    rdb: aioredis.Redis,
+    ctx: ToolContext,
     tenant_id: int = PLATFORM_TENANT,
     count: int = 50,
     model: str | None = None,
@@ -272,7 +229,7 @@ async def get_traces(
     fetch_count = count * (4 if prompt_contains or response_contains else 2)
     filtered = [
         {**ev, "_id": entry_id}
-        for entry_id, ev in await _trace_events(rdb, tenant_id, since_seconds, fetch_count)
+        for entry_id, ev in await _trace_events(ctx.rdb, tenant_id, since_seconds, fetch_count)
         if (not trace_id or ev.get("trace_id") == trace_id)
         and (not model or ev.get("model") == model)
         and (not provider or ev.get("provider") == provider)
@@ -297,13 +254,23 @@ async def get_traces(
     }
 
 
+@tool(
+    description=(
+        "Compute latency percentiles (p50/p95/p99), error rates, and request "
+        "distribution by model and provider over a time window."
+    ),
+    properties={
+        "tenant_id": {"type": "integer", "description": "Scope to tenant (0 = all)"},
+        "window_seconds": {"type": "integer", "description": "Time window in seconds (default 3600)"},
+    },
+)
 async def get_analytics(
-    rdb: aioredis.Redis,
+    ctx: ToolContext,
     tenant_id: int = PLATFORM_TENANT,
     window_seconds: int = 3600,
 ) -> dict[str, Any]:
     """Compute latency percentiles and error rates over a time window."""
-    events = [ev for _, ev in await _trace_events(rdb, tenant_id, window_seconds) if "latency_ms" in ev]
+    events = [ev for _, ev in await _trace_events(ctx.rdb, tenant_id, window_seconds) if "latency_ms" in ev]
     latencies = sorted(float(ev["latency_ms"]) for ev in events)
     total = len(events)
     errors = sum(int(ev.get("status", 0)) >= 400 for ev in events)
@@ -322,15 +289,27 @@ async def get_analytics(
     }
 
 
+@tool(
+    description=(
+        "Query evaluation run results including accuracy, safety, truthfulness, "
+        "and judge scores. Optionally filter to a specific run."
+    ),
+    properties={
+        "tenant_id": {"type": "integer", "description": "Tenant that owns the eval runs"},
+        "run_id": {"type": "string", "description": "Specific eval run ID (optional)"},
+        "limit": {"type": "integer", "description": "Max results to return (default 50)"},
+    },
+    required=("tenant_id",),
+)
 async def get_eval_results(
-    sf: async_sessionmaker[AsyncSession],
+    ctx: ToolContext,
     tenant_id: int,
     run_id: str | None = None,
     limit: int = 50,
 ) -> dict[str, Any]:
     """Query eval run results with scores."""
     limit = min(max(1, limit), MAX_SQL_ROWS)
-    async with sf() as session:
+    async with ctx.sessions() as session:
         if run_id:
             result = await session.execute(text(
                 "SELECT r.run_id, r.prompt_id, r.dataset_id, r.status, r.versions, r.models, "
@@ -362,13 +341,22 @@ async def get_eval_results(
     return {"results": rows, "count": len(rows)}
 
 
+@tool(
+    description=(
+        "Get a team's budget usage, token consumption, rate limit config, "
+        "and trace event count."
+    ),
+    properties={
+        "tenant_id": {"type": "integer", "description": "Team's tenant ID"},
+    },
+    required=("tenant_id",),
+)
 async def get_team_stats(
-    sf: async_sessionmaker[AsyncSession],
-    rdb: aioredis.Redis,
+    ctx: ToolContext,
     tenant_id: int,
 ) -> dict[str, Any]:
     """Get budget usage, token counts, and config for a team."""
-    async with sf() as session:
+    async with ctx.sessions() as session:
         result = await session.execute(text(
             "SELECT tenant_id, name, status, tok_limit, inr_limit_micro, routing_policy "
             "FROM tenants WHERE tenant_id = :tid"
@@ -377,24 +365,39 @@ async def get_team_stats(
     if not row:
         return {"error": f"tenant {tenant_id} not found"}
     team = dict(zip(result.keys(), row))
-    budget = await rdb.hgetall(f"bud:{tenant_id}")
+    budget = await ctx.rdb.hgetall(f"bud:{tenant_id}")
     team["tok_used"] = int(budget.get("tok_used", 0))
     team["inr_used_micro"] = int(budget.get("inr_used_micro", 0))
-    team["trace_event_count"] = await rdb.xlen(f"{TRACE_STREAM_PREFIX}{tenant_id}")
+    team["trace_event_count"] = await ctx.rdb.xlen(f"{TRACE_STREAM_PREFIX}{tenant_id}")
     return {"team": team}
 
 
+@tool(
+    description=(
+        "Convert a natural language question about the platform data into SQL, "
+        "execute it, and return the results. Uses the platform's own LLM to translate. "
+        "Examples: 'How many requests did team 1 make today?', "
+        "'Which model has the highest error rate?', "
+        "'Show the top 5 most expensive requests'."
+    ),
+    properties={
+        "question": {"type": "string", "description": "Natural language question about the data"},
+        "tenant_id": {"type": "integer", "description": "Tenant ID for RLS scope (optional)"},
+    },
+    required=("question",),
+)
 async def nl_to_sql(
-    sf: async_sessionmaker[AsyncSession], ai_service_url: str, internal_token: str, question: str, tenant_id: int | None = None,
+    ctx: ToolContext, question: str, tenant_id: int | None = None,
 ) -> dict[str, Any]:
     """Have a model write the SQL for a question, then run it like any other query, with the same checks."""
-    tables = (await list_tables(sf)).get("tables", {})
+    tables = (await list_tables(ctx)).get("tables", {})
     schema = "\n".join(f"  {name}: {', '.join(c['column'] + ' ' + c['type'] for c in cols)}" for name, cols in tables.items())
     prompt = NL_TO_SQL_PROMPT.format(schema=schema, question=question)
     try:
         async with httpx.AsyncClient(timeout=NL_TO_SQL_TIMEOUT_SECONDS) as client:
             resp = await client.post(
-                f"{ai_service_url}/v1/chat/completions", headers={"X-Tomato-Internal-Token": internal_token},
+                f"{ctx.settings.ai_service_url}/v1/chat/completions",
+                headers={"X-Tomato-Internal-Token": ctx.settings.internal_token},
                 json={"model": NL_TO_SQL_MODEL, "messages": [{"role": "user", "content": prompt}], "max_tokens": 512, "temperature": 0},
             )
             resp.raise_for_status()
@@ -402,16 +405,27 @@ async def nl_to_sql(
     except (httpx.HTTPError, KeyError, ValueError) as exc:
         return {"error": f"LLM generation failed: {exc}", "question": question}
     query = answer.strip().strip("`").removeprefix("sql").strip()
-    return {"question": question, "generated_sql": query, **await sql_query(sf, query, tenant_id)}
+    return {"question": question, "generated_sql": query, **await sql_query(ctx, query, tenant_id)}
 
 
+@tool(
+    description=(
+        "Get A/B experiment metrics: per-variant request count, error rate, "
+        "latency percentiles (p50/p95), and total tokens."
+    ),
+    properties={
+        "tenant_id": {"type": "integer", "description": "Tenant that owns the experiment"},
+        "experiment_id": {"type": "string", "description": "Experiment ID"},
+    },
+    required=("tenant_id", "experiment_id"),
+)
 async def get_experiment_metrics(
-    sf: async_sessionmaker[AsyncSession],
+    ctx: ToolContext,
     tenant_id: int,
     experiment_id: str,
 ) -> dict[str, Any]:
     """Get per-variant metrics for an A/B experiment."""
-    async with sf() as session:
+    async with ctx.sessions() as session:
         exp = (await session.execute(text(
             "SELECT experiment_id, name, status, traffic_pct, variant_a, variant_b "
             "FROM ab_experiments WHERE tenant_id = :tid AND experiment_id = :eid"

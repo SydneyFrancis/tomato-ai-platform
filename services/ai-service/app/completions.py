@@ -79,13 +79,33 @@ class CompletionService:
         self._background: set[asyncio.Task] = set()
 
     async def handle(self, request: Request) -> ORJSONResponse | StreamingResponse:
+        headers = request.headers
+        call, blocked = await self._read(request)
+        if blocked:
+            return self._refuse(call, 451, "blocked_topic", "Request blocked by content policy.")
+
+        req = call.req
+        budget_header = headers.get("X-Tomato-Budget-Remaining-Tokens", "")
+        budget_remaining = int(budget_header) if budget_header.isdigit() else None
+        if budget_remaining is not None:
+            budget_remaining -= count_messages(req["messages"], req["model"])
+            if budget_remaining <= 0:
+                return self._refuse(call, 429, "budget_tokens", "Input tokens exceed remaining team budget.")
+        try:
+            provider_body = build_provider_body(req, budget_remaining, headers.get("X-Tomato-Budget-Policy", "soft"))
+        except BudgetExceeded as exc:
+            return self._refuse(call, 429, "budget_tokens", str(exc))
+
+        if call.cache_key and (answer := await self._cache.get(call.cache_key, call.tenant_id)):
+            return self._cached_response(call, answer)
+        return await self._ask_providers(call, provider_body, chaos_fail=_parse_chaos(headers.get("X-Tomato-Chaos", "")))
+
+    async def _read(self, request: Request) -> tuple[Call, bool]:
+        """The request without personal data, and whether it is about a blocked topic."""
         started = time.monotonic()
         headers = request.headers
         request_id = headers.get("X-Request-Id", "")
         tenant_id = int(headers.get("X-Tomato-Tenant", PLATFORM_TENANT))
-        budget_header = headers.get("X-Tomato-Budget-Remaining-Tokens", "")
-        budget_remaining = int(budget_header) if budget_header.isdigit() else None
-
         req = parse_chat_request(orjson.loads(await request.body()))
         experiment_id, variant, overrides = await assign_variant(self._db, tenant_id, request_id)
         req["model"] = self._router.resolve_model(overrides.get("model") or req["model"])
@@ -102,35 +122,23 @@ class CompletionService:
             experiment_id=experiment_id, variant=variant, started=started,
             cache_key=CacheKey.of(req) if use_cache else None,
         )
-        if blocked:
-            return self._refuse(call, 451, "blocked_topic", "Request blocked by content policy.")
+        return call, blocked
 
-        if budget_remaining is not None:
-            budget_remaining -= count_messages(req["messages"], req["model"])
-            if budget_remaining <= 0:
-                return self._refuse(call, 429, "budget_tokens", "Input tokens exceed remaining team budget.")
-        try:
-            provider_body = build_provider_body(req, budget_remaining, headers.get("X-Tomato-Budget-Policy", "soft"))
-        except BudgetExceeded as exc:
-            return self._refuse(call, 429, "budget_tokens", str(exc))
-
-        if call.cache_key and (answer := await self._cache.get(call.cache_key, tenant_id)):
-            return self._cached_response(call, answer)
-
-        chaos_fail = _parse_chaos(headers.get("X-Tomato-Chaos", ""))
-        respond = self._stream_response if req["stream"] else self._json_response
-        for position, (name, provider) in enumerate(self._router.ordered_providers(req["model"], call.policy)):
+    async def _ask_providers(self, call: Call, provider_body: dict, chaos_fail: str | None) -> ORJSONResponse | StreamingResponse:
+        """The first answer that a provider gives, asked in the order of the team's policy."""
+        respond = self._stream_response if call.req["stream"] else self._json_response
+        for position, (name, provider) in enumerate(self._router.ordered_providers(call.req["model"], call.policy)):
             if name == chaos_fail or not await self._router.may_call(name):
                 continue
             breaker = self._router.breakers[name]
             try:
                 return await respond(call, name, provider, provider_body, fallback=position > 0)
             except _RateLimited:
-                log.warning("provider %s rate-limited for %s after retry", name, request_id)
+                log.warning("provider %s rate-limited for %s after retry", name, call.request_id)
             except PROVIDER_ERRORS as exc:
                 if not (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in REQUEST_REFUSED):
                     await breaker.record_failure()
-                log.warning("provider %s failed for %s: %s", name, request_id, exc)
+                log.warning("provider %s failed for %s: %s", name, call.request_id, exc)
         return self._refuse(call, 502, "all_providers_failed", "Every candidate provider failed or is unavailable.")
 
     # Answers

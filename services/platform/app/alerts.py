@@ -15,7 +15,7 @@ import redis.asyncio as aioredis
 
 from .config import ALERT_STREAM, ANOMALY_STREAM, MICRO_INR, Settings
 from .streams import run_stream_worker
-from .user_store import UserStore
+from .stores import UserStore
 
 log = logging.getLogger(__name__)
 

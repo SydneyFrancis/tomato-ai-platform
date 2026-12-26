@@ -12,8 +12,7 @@ import sys
 from .config import MICRO_INR, Settings
 from .database import connect
 from .passwords import hash_password
-from .store import Store
-from .user_store import UserStore
+from .deps import Services
 from .roles import ACTIVE
 from .redis_keys import PLATFORM
 
@@ -24,16 +23,17 @@ DEMO_INR_LIMIT_MICRO = 100 * MICRO_INR
 VIEW_ALL_FLAG = "--view-all"
 
 
-async def create_demo(store: Store, users: UserStore, view_all: bool) -> str:
+async def create_demo(services: Services, view_all: bool) -> str:
     """Return the new password."""
+    teams, users, meta = services.teams, services.users, services.meta
     user = await users.get_by_email(DEMO_EMAIL) or await users.create(DEMO_EMAIL)
-    existing = await store.get_meta("demo_tenant")
+    existing = await meta.get_meta("demo_tenant")
     tenant_id = int(existing) if existing else 0
     if not tenant_id:
-        team = await store.create_team(DEMO_NAME)
+        team = await teams.create_team(DEMO_NAME)
         tenant_id = team["tenant_id"]
-        await store.set_meta("demo_tenant", str(tenant_id))
-    await store.update_team(tenant_id, tok_limit=DEMO_TOK_LIMIT, inr_limit_micro=DEMO_INR_LIMIT_MICRO)
+        await meta.set_meta("demo_tenant", str(tenant_id))
+    await teams.update_team(tenant_id, tok_limit=DEMO_TOK_LIMIT, inr_limit_micro=DEMO_INR_LIMIT_MICRO)
     await users.set_access(user.user_id, is_admin=False, status=ACTIVE)
     await users.replace_roles(user.user_id, {tenant_id: "member", **({PLATFORM: "viewer"} if view_all else {})})
     password = secrets.token_urlsafe(15)
@@ -45,7 +45,7 @@ async def create_demo(store: Store, users: UserStore, view_all: bool) -> str:
 async def main(view_all: bool) -> None:
     settings = Settings()
     async with connect(settings.database_url, settings.redis_url) as (session_factory, rdb):
-        password = await create_demo(Store(session_factory, rdb), UserStore(session_factory, rdb), view_all)
+        password = await create_demo(Services.create(settings, session_factory, rdb), view_all)
     print(f"Demo account:\n  email:    {DEMO_EMAIL}\n  password: {password}")
 
 

@@ -26,7 +26,7 @@ from langgraph.prebuilt import ToolNode
 
 from .agent_tools import refund_tools
 from .refund_agent import RefundAgent
-from .store import Store
+from .stores import OrderStore, TeamStore
 
 SYSTEM_PROMPT = (
     "You are the Tomato AI Platform refund resolution agent. "
@@ -46,8 +46,11 @@ TRACE_HEADER = "X-Tomato-Trace-Id"
 
 
 class RefundResolutionAgent:
-    def __init__(self, store: Store, refunds: RefundAgent, gateway_url: str, api_key: str, model: str):
-        self._store = store
+    def __init__(
+        self, orders: OrderStore, teams: TeamStore, refunds: RefundAgent, gateway_url: str, api_key: str, model: str,
+    ):
+        self._orders = orders
+        self._teams = teams
         self._refunds = refunds
         self._client = httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS)
         # No retries here: the gateway already tries every provider.
@@ -61,7 +64,7 @@ class RefundResolutionAgent:
     async def chat(self, user_message: str, tenant_id: int, *, may_refund: bool) -> dict:
         """Answer for one team."""
         trace_id = f"agent-{secrets.token_hex(8)}"
-        tools = refund_tools(self._store, self._refunds, tenant_id, may_refund=may_refund)
+        tools = refund_tools(self._orders, self._teams, self._refunds, tenant_id, may_refund=may_refund)
         llm = self._llm.bind_tools(tools).bind(extra_headers={TRACE_HEADER: trace_id})
 
         async def ask_model(state: MessagesState) -> dict:

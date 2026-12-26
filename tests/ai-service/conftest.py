@@ -15,6 +15,7 @@ from fakeredis import FakeAsyncRedis, FakeServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "services" / "ai-service"))
 os.environ["TOMATO_INTERNAL_TOKEN"] = "secret"
+os.environ["TOMATO_DATABASE_URL"] = "postgresql://not-used"
 
 from app import completions, main  # noqa: E402
 from app.cache import SemanticCache  # noqa: E402

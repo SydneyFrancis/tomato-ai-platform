@@ -15,7 +15,7 @@ import redis.asyncio as aioredis
 from .anomaly import record_spend
 from .config import USAGE_STREAM
 from .database import is_unreachable
-from .store import Store
+from .stores import TeamStore
 from .streams import RETRY_SECONDS, run_stream_worker
 
 log = logging.getLogger(__name__)
@@ -23,12 +23,12 @@ log = logging.getLogger(__name__)
 CHARGE = "charge"
 
 
-async def run_usage_worker(rdb: aioredis.Redis, store: Store) -> None:
+async def run_usage_worker(rdb: aioredis.Redis, teams: TeamStore) -> None:
     async def process(fields: dict) -> None:
         tenant_id, cost_micro = int(fields["tenant_id"]), int(fields["cost_micro"])
         while True:
             try:
-                is_new = await store.record_usage(
+                is_new = await teams.record_usage(
                     tenant_id, CHARGE, fields["request_id"], tokens=int(fields["tokens"]), cost_micro=cost_micro,
                     key_id=fields["key_id"], model=fields["model"],
                 )

@@ -17,16 +17,17 @@ ANOMALY_SPIKE_RATIO = 2.5
 
 class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
-    database_url: str = "postgresql://tomato_platform:localdev@localhost:15432/tomato"
-    internal_token: str = ""
+    database_url: str = Field(min_length=1)
+    internal_token: str = Field(min_length=1)
     test_hooks: bool = False
-    # Signs portal sessions. No default on purpose: platform must not start without it.
+    # Signs portal sessions.
     jwt_secret: str = Field(min_length=JWT_SECRET_MIN_LENGTH)
     # Where the portal is served. Checked against Origin and used to build one-time links.
     portal_origin: str = "http://localhost:3000"
     # Only turn off for plain-HTTP local use.
     cookie_secure: bool = True
     gateway_url: str = "http://gateway:8080"
+    ai_service_url: str = "http://ai-service:8000"
     agent_api_key: str = ""
     agent_model: str = "gpt-4o-mini"
     # SMTP for budget alerts. Leave smtp_host empty to disable email sending.
