@@ -118,6 +118,21 @@ TOOL_DEFINITIONS = [
             "required": ["tenant_id"],
         },
     },
+    {
+        "name": "get_experiment_metrics",
+        "description": (
+            "Get A/B experiment metrics: per-variant request count, error rate, "
+            "latency percentiles (p50/p95), and total tokens."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tenant_id": {"type": "integer", "description": "Tenant that owns the experiment"},
+                "experiment_id": {"type": "string", "description": "Experiment ID"},
+            },
+            "required": ["tenant_id", "experiment_id"],
+        },
+    },
 ]
 
 
@@ -386,3 +401,45 @@ async def get_team_stats(
     trace_count = await rdb.xlen(f"{TRACE_STREAM_PREFIX}{tenant_id}")
     team["trace_event_count"] = trace_count
     return {"team": team}
+
+
+async def get_experiment_metrics(
+    sf: async_sessionmaker[AsyncSession],
+    rdb: aioredis.Redis,
+    tenant_id: int,
+    experiment_id: str,
+) -> dict[str, Any]:
+    """Get per-variant metrics for an A/B experiment."""
+    async with sf() as session:
+        await session.execute(text("SET default_transaction_read_only = on"))
+        exp = (await session.execute(text(
+            "SELECT experiment_id, name, status, traffic_pct, variant_a, variant_b "
+            "FROM ab_experiments WHERE tenant_id = :tid AND experiment_id = :eid"
+        ), {"tid": tenant_id, "eid": experiment_id})).fetchone()
+        if not exp:
+            return {"error": f"experiment {experiment_id} not found for tenant {tenant_id}"}
+        metrics = (await session.execute(text("""
+            SELECT variant,
+                   count(*) AS requests,
+                   count(*) FILTER (WHERE status >= 400) AS errors,
+                   percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_ms) AS p50,
+                   percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95,
+                   sum(prompt_tokens + completion_tokens) AS total_tokens
+            FROM request_traces
+            WHERE tenant_id = :tid AND experiment_id = :eid AND variant IS NOT NULL
+            GROUP BY variant ORDER BY variant
+        """), {"tid": tenant_id, "eid": experiment_id})).fetchall()
+    experiment = dict(zip(["experiment_id", "name", "status", "traffic_pct", "variant_a", "variant_b"], exp))
+    return {
+        "experiment": experiment,
+        "metrics": {
+            row[0]: {
+                "requests": row[1], "errors": row[2],
+                "error_rate": round(row[2] / max(row[1], 1), 4),
+                "p50_ms": round(row[3], 1) if row[3] else 0,
+                "p95_ms": round(row[4], 1) if row[4] else 0,
+                "total_tokens": row[5] or 0,
+            }
+            for row in metrics
+        },
+    }

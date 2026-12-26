@@ -17,6 +17,7 @@ from .tools import (
     TOOL_DEFINITIONS,
     get_analytics,
     get_eval_results,
+    get_experiment_metrics,
     get_team_stats,
     get_traces,
     list_tables,
@@ -149,4 +150,10 @@ async def _dispatch(tool_name: str, params: dict):
         if tid is None:
             return {"error": "tenant_id is required"}
         return await get_team_stats(sf, rdb, tid)
+    if tool_name == "get_experiment_metrics":
+        tid = params.get("tenant_id")
+        eid = params.get("experiment_id")
+        if tid is None or eid is None:
+            return {"error": "tenant_id and experiment_id are required"}
+        return await get_experiment_metrics(sf, rdb, tid, eid)
     return {"error": f"unknown tool: {tool_name}"}

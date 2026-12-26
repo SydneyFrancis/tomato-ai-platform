@@ -697,3 +697,84 @@ class Store:
                 "in_micro_per_1k": str(p.in_micro_per_1k),
                 "out_micro_per_1k": str(p.out_micro_per_1k),
             })
+
+    # ── A/B experiments ──────────────────────────────────────────────
+
+    async def create_experiment(
+        self, tenant_id: int, experiment_id: str, name: str,
+        traffic_pct: int, variant_a: dict, variant_b: dict,
+    ) -> dict:
+        from .models import AbExperiment
+        exp = AbExperiment(
+            tenant_id=tenant_id, experiment_id=experiment_id, name=name,
+            traffic_pct=traffic_pct, variant_a=variant_a, variant_b=variant_b,
+        )
+        self.db.add(exp)
+        await self.db.flush()
+        return self._exp_dict(exp)
+
+    async def list_experiments(self, tenant_id: int) -> list[dict]:
+        from .models import AbExperiment
+        q = select(AbExperiment).where(AbExperiment.tenant_id == tenant_id)
+        rows = (await self.db.execute(q)).scalars().all()
+        return [self._exp_dict(e) for e in rows]
+
+    async def get_experiment(self, tenant_id: int, experiment_id: str) -> dict | None:
+        from .models import AbExperiment
+        q = select(AbExperiment).where(
+            AbExperiment.tenant_id == tenant_id,
+            AbExperiment.experiment_id == experiment_id,
+        )
+        exp = (await self.db.execute(q)).scalar_one_or_none()
+        return self._exp_dict(exp) if exp else None
+
+    async def update_experiment(self, tenant_id: int, experiment_id: str, **fields) -> dict | None:
+        from .models import AbExperiment
+        q = select(AbExperiment).where(
+            AbExperiment.tenant_id == tenant_id,
+            AbExperiment.experiment_id == experiment_id,
+        )
+        exp = (await self.db.execute(q)).scalar_one_or_none()
+        if not exp:
+            return None
+        for k, v in fields.items():
+            if v is not None and hasattr(exp, k):
+                setattr(exp, k, v)
+        await self.db.flush()
+        return self._exp_dict(exp)
+
+    async def experiment_metrics(self, tenant_id: int, experiment_id: str) -> dict:
+        q = text("""
+            SELECT variant,
+                   count(*)                                      AS requests,
+                   count(*) FILTER (WHERE status >= 400)         AS errors,
+                   percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_ms) AS p50,
+                   percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95,
+                   avg(latency_ms)                               AS avg_latency,
+                   sum(prompt_tokens + completion_tokens)        AS total_tokens
+            FROM request_traces
+            WHERE tenant_id = :tid AND experiment_id = :eid AND variant IS NOT NULL
+            GROUP BY variant ORDER BY variant
+        """)
+        rows = (await self.db.execute(q, {"tid": tenant_id, "eid": experiment_id})).fetchall()
+        return {
+            row.variant: {
+                "requests": row.requests, "errors": row.errors,
+                "error_rate": round(row.errors / max(row.requests, 1), 4),
+                "p50_ms": round(row.p50, 1) if row.p50 else 0,
+                "p95_ms": round(row.p95, 1) if row.p95 else 0,
+                "avg_latency_ms": round(row.avg_latency, 1) if row.avg_latency else 0,
+                "total_tokens": row.total_tokens or 0,
+            }
+            for row in rows
+        }
+
+    @staticmethod
+    def _exp_dict(exp) -> dict:
+        return {
+            "tenant_id": exp.tenant_id, "experiment_id": exp.experiment_id,
+            "name": exp.name, "status": exp.status, "traffic_pct": exp.traffic_pct,
+            "variant_a": exp.variant_a, "variant_b": exp.variant_b,
+            "created_at": exp.created_at.isoformat() if exp.created_at else None,
+            "updated_at": exp.updated_at.isoformat() if exp.updated_at else None,
+        }

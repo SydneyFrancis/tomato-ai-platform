@@ -18,6 +18,7 @@ from .routes.dashboard import router as dashboard_router
 from .routes.datasets import router as datasets_router
 from .routes.eval import router as eval_router
 from .routes.eval_runs import router as eval_runs_router
+from .routes.experiments import router as experiments_router
 from .routes.keys import router as keys_router
 from .routes.members import router as members_router
 from .routes.pricing import router as pricing_router
@@ -82,6 +83,7 @@ app.include_router(eval_router)
 app.include_router(refunds_router)
 app.include_router(datasets_router)
 app.include_router(eval_runs_router)
+app.include_router(experiments_router)
 
 
 @app.get("/health")

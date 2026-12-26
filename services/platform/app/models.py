@@ -11,7 +11,7 @@ from typing import Optional
 
 from sqlalchemy import (
     BigInteger, Boolean, DateTime, Float, ForeignKey, ForeignKeyConstraint,
-    Identity, Integer, Text, text,
+    Identity, Integer, Text, func, text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -212,6 +212,20 @@ class AuditEvent(Base):
     action: Mapped[str] = mapped_column(Text)
     target: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class AbExperiment(Base):
+    __tablename__ = "ab_experiments"
+
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.tenant_id"), primary_key=True)
+    experiment_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, default="active")
+    traffic_pct: Mapped[int] = mapped_column(Integer, default=50)
+    variant_a: Mapped[dict] = mapped_column(JSONB, default=dict)
+    variant_b: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class ServerMeta(Base):

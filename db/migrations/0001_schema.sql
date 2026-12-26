@@ -222,6 +222,8 @@ CREATE TABLE request_traces (                           -- kept 30 days; no prom
   latency_ms        real        NOT NULL,
   prompt_tokens     integer     NOT NULL DEFAULT 0,
   completion_tokens integer     NOT NULL DEFAULT 0,
+  experiment_id     text,
+  variant           text        CHECK (variant IN ('A', 'B')),
   created_at        timestamptz NOT NULL,
   PRIMARY KEY (tenant_id, stream_id)
 );
@@ -237,6 +239,21 @@ CREATE TABLE audit_events (
   target     text        NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, event_id)
+);
+
+-- ---------------------------------------------------------------- A/B experiments
+
+CREATE TABLE ab_experiments (
+  tenant_id    bigint      NOT NULL REFERENCES tenants,
+  experiment_id text       NOT NULL,
+  name         text        NOT NULL,
+  status       text        NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'completed')),
+  traffic_pct  int         NOT NULL DEFAULT 50 CHECK (traffic_pct BETWEEN 1 AND 99),
+  variant_a    jsonb       NOT NULL DEFAULT '{}',
+  variant_b    jsonb       NOT NULL DEFAULT '{}',
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, experiment_id)
 );
 
 -- ---------------------------------------------------------------- vectors
@@ -263,7 +280,8 @@ DECLARE t text;
 BEGIN
   -- Rows of the session's tenant; an All teams session (0) covers every tenant.
   FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'api_keys', 'usage_events', 'budgets', 'prompts', 'prompt_versions',
-                           'datasets', 'dataset_cases', 'eval_runs', 'eval_results', 'request_traces', 'audit_events'] LOOP
+                           'datasets', 'dataset_cases', 'eval_runs', 'eval_results', 'request_traces', 'audit_events',
+                           'ab_experiments'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY tenant_rows ON %I USING (tenant_id = current_tenant() OR current_tenant() = 0)', t);
   END LOOP;
@@ -283,18 +301,18 @@ CREATE POLICY own_teams ON tenants FOR SELECT USING (
 -- The gateway has no login here: it only uses Redis.
 
 GRANT SELECT, INSERT, UPDATE ON tenants, users, tenant_members, api_keys, model_prices, budgets, prompts,
-  prompt_versions, datasets, eval_runs TO tomato_platform;
+  prompt_versions, datasets, eval_runs, ab_experiments TO tomato_platform;
 GRANT SELECT, INSERT ON usage_events, request_traces, audit_events, eval_results TO tomato_platform;
 GRANT SELECT, INSERT, UPDATE, DELETE ON user_links, dataset_cases TO tomato_platform;
 GRANT DELETE ON tenant_members, request_traces TO tomato_platform;
 GRANT SELECT, INSERT, UPDATE, DELETE ON cache_entries TO tomato_ai;
 GRANT SELECT, INSERT, DELETE ON request_traces TO tomato_ai;
-GRANT SELECT ON tenants, model_prices TO tomato_ai;
+GRANT SELECT ON tenants, model_prices, ab_experiments TO tomato_ai;
 
 -- MCP service: read-only access to all tables for external tool queries.
 GRANT SELECT ON tenants, users, tenant_members, api_keys, model_prices, budgets, prompts,
   prompt_versions, datasets, dataset_cases, eval_runs, eval_results, usage_events,
-  request_traces, audit_events, cache_entries TO tomato_readonly;
+  request_traces, audit_events, cache_entries, ab_experiments TO tomato_readonly;
 ALTER ROLE tomato_readonly SET app.tenant_id = '0';
 ALTER ROLE tomato_readonly SET default_transaction_read_only = on;
 

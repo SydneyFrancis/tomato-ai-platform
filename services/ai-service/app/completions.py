@@ -99,6 +99,13 @@ async def handle_completions(
     req = parse_chat_request(body)
     req["model"] = router.resolve_model(req["model"])
 
+    from .ab_router import assign_variant
+    experiment_id, variant, ab_overrides = await assign_variant(db_sf, tenant_id, request_id)
+    if ab_overrides.get("model"):
+        req["model"] = router.resolve_model(ab_overrides["model"])
+    if ab_overrides.get("routing_policy"):
+        routing_policy = ab_overrides["routing_policy"]
+
     if guardrails_enabled:
         team_topics = await _get_blocked_topics(redis_conn, tenant_id)
         blocked = guardrails.check_blocked(req["messages"], team_topics)
@@ -129,11 +136,11 @@ async def handle_completions(
     if req["stream"]:
         return await _stream_response(
             candidates, provider_body, router, cache, req, request_id, trace_id,
-            tenant_id, redis_conn, db_sf,
+            tenant_id, redis_conn, db_sf, experiment_id, variant,
         )
     return await _json_response(
         candidates, provider_body, router, cache, req, request_id, trace_id,
-        tenant_id, redis_conn, db_sf, guardrails_enabled,
+        tenant_id, redis_conn, db_sf, guardrails_enabled, experiment_id, variant,
     )
 
 
@@ -149,6 +156,8 @@ async def _json_response(
     redis_conn: Any,
     db_sf: Any,
     guardrails_enabled: bool,
+    experiment_id: str | None = None,
+    variant: str | None = None,
 ) -> JSONResponse:
     json_schema = req.get("json_schema")
     last_err = None
@@ -199,6 +208,7 @@ async def _json_response(
                 "completion_tokens": _usage(result, "completion_tokens"),
                 "prompt_preview": _prompt_preview(req["messages"]),
                 "response_preview": _response_preview(result),
+                "experiment_id": experiment_id, "variant": variant,
             }
             trace.emit_bg(redis_conn, trace_event)
             asyncio.ensure_future(_persist_trace(db_sf, trace_event))
@@ -228,6 +238,8 @@ async def _stream_response(
     tenant_id: int,
     redis_conn: Any,
     db_sf: Any,
+    experiment_id: str | None = None,
+    variant: str | None = None,
 ) -> StreamingResponse:
     last_err = None
     for name, provider in candidates:
@@ -261,6 +273,7 @@ async def _stream_response(
                         "prompt_tokens": 0, "completion_tokens": 0,
                         "prompt_preview": _prompt_preview(req["messages"]),
                         "response_preview": resp_text[:TRACE_PREVIEW_CHARS] if resp_text else "",
+                        "experiment_id": experiment_id, "variant": variant,
                     }
                     trace.emit_bg(redis_conn, trace_event)
                     asyncio.ensure_future(_persist_trace(db_sf, trace_event))
@@ -377,9 +390,10 @@ async def _persist_trace(db_sf: Any, ev: dict) -> None:
                 sa_text(
                     "INSERT INTO request_traces "
                     "(tenant_id, stream_id, request_id, trace_id, source, provider, model, "
-                    "status, latency_ms, prompt_tokens, completion_tokens, created_at) "
+                    "status, latency_ms, prompt_tokens, completion_tokens, "
+                    "experiment_id, variant, created_at) "
                     "VALUES (:tid, :sid, :rid, :trc, 'ai-service', :provider, :model, "
-                    ":status, :latency, :ptok, :ctok, now()) "
+                    ":status, :latency, :ptok, :ctok, :eid, :var, now()) "
                     "ON CONFLICT DO NOTHING"
                 ),
                 {
@@ -393,6 +407,8 @@ async def _persist_trace(db_sf: Any, ev: dict) -> None:
                     "latency": ev.get("latency_ms", 0),
                     "ptok": ev.get("prompt_tokens", 0),
                     "ctok": ev.get("completion_tokens", 0),
+                    "eid": ev.get("experiment_id"),
+                    "var": ev.get("variant"),
                 },
             )
             await session.commit()
