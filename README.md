@@ -27,10 +27,10 @@ running from a single `docker compose up`.
 
 | Service | URL |
 |---------|-----|
-| **Gateway** (chat completions) | `http://129.203.53.124/v1/chat/completions` |
-| **Admin Portal** | `http://129.203.53.124/` |
-| **MCP Service** | `http://129.203.53.124/mcp` |
-| **Health Check** | `http://129.203.53.124/healthz` |
+| **Gateway** (chat completions) | `https://tomato-ai-provider.duckdns.org/v1/chat/completions` |
+| **Admin Portal** | `https://tomato-ai-provider.duckdns.org/` |
+| **MCP Service** | `https://tomato-ai-provider.duckdns.org/mcp` |
+| **Health Check** | `https://tomato-ai-provider.duckdns.org/healthz` |
 
 ### Test Logins
 
@@ -44,13 +44,13 @@ running from a single `docker compose up`.
 
 ```bash
 # Non-streaming
-curl http://129.203.53.124/v1/chat/completions \
+curl https://tomato-ai-provider.duckdns.org/v1/chat/completions \
   -H "Authorization: Bearer sk-1-0b38591e3b6afb03cdb7379f3520896f" \
   -H "Content-Type: application/json" \
   -d '{"model":"gemini-flash-lite-latest","messages":[{"role":"user","content":"Hello"}],"max_tokens":10}'
 
 # Streaming
-curl http://129.203.53.124/v1/chat/completions \
+curl https://tomato-ai-provider.duckdns.org/v1/chat/completions \
   -H "Authorization: Bearer sk-1-0b38591e3b6afb03cdb7379f3520896f" \
   -H "Content-Type: application/json" \
   -d '{"model":"gemini-flash-lite-latest","messages":[{"role":"user","content":"Count to 3"}],"stream":true,"max_tokens":30}'
@@ -63,10 +63,10 @@ that take turns. It looks up orders with its tools and explains what the refund 
 the gateway, so it is limited, charged and traced like any other. Sign in with the demo account above, then ask:
 
 ```bash
-curl -s -c cookies.txt http://129.203.53.124/api/auth/login -H "Content-Type: application/json" \
+curl -s -c cookies.txt https://tomato-ai-provider.duckdns.org/api/auth/login -H "Content-Type: application/json" \
   -d '{"email":"<demo email>","password":"<demo password>"}'
 
-curl -s -b cookies.txt http://129.203.53.124/api/agent/chat -H "Content-Type: application/json" \
+curl -s -b cookies.txt https://tomato-ai-provider.duckdns.org/api/agent/chat -H "Content-Type: application/json" \
   -d '{"tenant_id":1,"message":"Does order ORD-1003 qualify for a refund?"}'
 ```
 
