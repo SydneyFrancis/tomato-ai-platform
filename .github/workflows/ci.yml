@@ -56,7 +56,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r services/${{ matrix.service }}/requirements.txt -r tests/requirements.txt
-      - run: sh db/migrate.sh
+      - run: sh db/init.sh
       - run: python -m pytest tests/${{ matrix.service }} --cov=services/${{ matrix.service }}/app
 
   database:
@@ -69,7 +69,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r tests/requirements.txt
-      - run: sh db/migrate.sh
+      - run: sh db/init.sh
       - run: python -m pytest db/tests
 
   docker-build:

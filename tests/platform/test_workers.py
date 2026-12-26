@@ -14,7 +14,6 @@ from app.analytics import summarize
 from app.config import Settings
 from app.eval_runner import _score_safety, _similarity
 from app.refund_agent import RefundAgent
-from app.resolution_agent import MAX_TOOL_ROUNDS, RefundResolutionAgent
 from app.roles import ACTIVE, User
 
 HOUR = 3600
@@ -172,6 +171,8 @@ def _reply(content=None, *calls):
 
 
 def _agent(replies, store=None, refunds=None):
+    from app.resolution_agent import RefundResolutionAgent
+
     asked = []
 
     def gateway(request):
@@ -185,6 +186,8 @@ def _agent(replies, store=None, refunds=None):
 
 
 def test_agent_uses_its_tools_on_the_callers_team():
+    pytest.importorskip("langchain_core")
+
     async def scenario():
         store, refunds = AsyncMock(), AsyncMock()
         store.get_order.return_value = {"order_id": "ORD-1", "status": "returned"}
@@ -212,6 +215,9 @@ def test_agent_uses_its_tools_on_the_callers_team():
 
 
 def test_agent_cannot_refund_for_a_member_and_stops_asking():
+    pytest.importorskip("langchain_core")
+    from app.resolution_agent import MAX_TOOL_ROUNDS
+
     async def scenario():
         refunds = AsyncMock()
         agent, asked = _agent([_reply(None, ("issue_refund", '{"tokens": 5, "reason": "late"}'))], refunds=refunds)

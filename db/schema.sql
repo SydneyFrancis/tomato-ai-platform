@@ -24,6 +24,7 @@ CREATE TABLE tenants (
   budget_policy   text        NOT NULL DEFAULT 'soft'    CHECK (budget_policy IN ('soft', 'hard')),
   tok_limit       bigint      NOT NULL DEFAULT 1000000   CHECK (tok_limit >= 0),        -- 0 = unlimited
   inr_limit_micro bigint      NOT NULL DEFAULT 500000000 CHECK (inr_limit_micro >= 0),  -- 0 = unlimited
+  blocked_topics  jsonb       NOT NULL DEFAULT '[]',
   created_at      timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO tenants (tenant_id, name) VALUES (0, 'All teams');
@@ -230,6 +231,7 @@ CREATE TABLE request_traces (                           -- no prompts, replies o
 CREATE INDEX ON request_traces (tenant_id, created_at DESC);
 CREATE INDEX ON request_traces (trace_id) WHERE trace_id != '';
 CREATE INDEX ON request_traces USING brin (created_at); -- for a clean-up by age
+CREATE INDEX ON request_traces (tenant_id, experiment_id) WHERE experiment_id IS NOT NULL;
 
 CREATE TABLE audit_events (
   tenant_id  bigint      NOT NULL REFERENCES tenants,
@@ -239,6 +241,11 @@ CREATE TABLE audit_events (
   target     text        NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, event_id)
+);
+
+CREATE TABLE server_meta (
+    key   text PRIMARY KEY,
+    value text NOT NULL
 );
 
 -- ---------------------------------------------------------------- A/B experiments
@@ -319,12 +326,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON user_links, dataset_cases TO tomato_plat
 GRANT DELETE ON tenant_members, request_traces TO tomato_platform;
 GRANT SELECT, INSERT, UPDATE, DELETE ON cache_entries TO tomato_ai;
 GRANT SELECT, INSERT, DELETE ON request_traces TO tomato_ai;
-GRANT SELECT ON tenants, model_prices, ab_experiments TO tomato_ai;
+GRANT SELECT ON ab_experiments TO tomato_ai;
+GRANT SELECT, INSERT, UPDATE ON server_meta TO tomato_platform;
 
 -- MCP service: read-only access to all tables for external tool queries.
 GRANT SELECT ON tenants, users, tenant_members, api_keys, model_prices, budgets, prompts,
   prompt_versions, datasets, dataset_cases, eval_runs, eval_results, usage_events,
-  request_traces, audit_events, cache_entries, ab_experiments, mock_orders TO tomato_readonly;
+  request_traces, audit_events, cache_entries, ab_experiments, mock_orders, server_meta TO tomato_readonly;
 ALTER ROLE tomato_readonly SET app.tenant_id = '0';
 ALTER ROLE tomato_readonly SET default_transaction_read_only = on;
 

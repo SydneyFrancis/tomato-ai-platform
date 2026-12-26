@@ -485,7 +485,7 @@ docker run -d --name tomato-test-db -p 55432:5432 -v ./db:/db:ro -e POSTGRES_USE
   -e POSTGRES_PASSWORD=localdev -e PGPASSWORD=localdev -e DATABASE_ADMIN_URL=postgresql://tomato_owner@localhost/tomato \
   -e PLATFORM_DB_PASSWORD=localdev -e AI_DB_PASSWORD=localdev -e READONLY_DB_PASSWORD=localdev \
   -e REPLICATOR_PASSWORD=localdev pgvector/pgvector:pg17
-sleep 5 && docker exec tomato-test-db sh /db/migrate.sh
+sleep 5 && docker exec tomato-test-db sh /db/init.sh
 ```
 
 | Suite | Command | Needs | Tests | Coverage |
@@ -555,12 +555,12 @@ tomato-ai-platform/
 │   ├── admin-ui/src/             # React, TypeScript, Tailwind CSS
 │   └── mock-provider/            # Go: predictable provider for tests
 ├── db/
-│   ├── migrations/               # Applied in order, each once
-│   ├── migrate.sh                # Creates the service logins and applies migrations
+│   ├── schema.sql                # Complete database schema: tables, RLS, GRANTs, seed data
+│   ├── init.sh                   # Creates the service logins and applies the schema
 │   └── tests/
 ├── tests/                        # One folder per Python service, and e2e_test.py
 ├── Caddyfile                     # Public routes, TLS from certs/
-└── docker-compose.yml            # The full stack: 12 services, and migrate, which runs once
+└── docker-compose.yml            # The full stack: 12 services, plus db init which runs once
 ```
 
 ---

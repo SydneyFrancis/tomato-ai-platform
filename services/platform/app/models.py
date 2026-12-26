@@ -1,7 +1,6 @@
 """SQLAlchemy ORM models for the Tomato AI Platform schema.
 
-Maps to db/migrations/0001_schema.sql + 0002_blocked_topics.sql.
-Tables are created by the migration scripts, not by SQLAlchemy.
+Maps to db/schema.sql. Tables are created by db/init.sh, not by SQLAlchemy.
 """
 
 from __future__ import annotations

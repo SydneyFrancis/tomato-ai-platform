@@ -53,6 +53,7 @@ async def test_a_failing_redis_does_not_reach_the_client():
 
 
 async def test_spans_are_exported_when_switched_on():
+    pytest.importorskip("opentelemetry.sdk.trace")
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter

@@ -41,13 +41,33 @@ _PAN = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 _SSN = re.compile(r"\b\d{3}[\-\s]\d{2}[\-\s]\d{4}\b")
 _CREDIT_CARD = re.compile(r"\b(?:\d{4}[\s\-]?){3}\d{4}\b")
 
-_PII_PATTERNS = [_EMAIL, _PHONE_IN, _PHONE_INTL, _AADHAAR, _PAN, _SSN, _CREDIT_CARD]
+_DEVANAGARI_DIGIT = "[०-९]"
+_PHONE_HINDI = re.compile(
+    rf"(?:\+९१[\s\-]?)?[६-९]{_DEVANAGARI_DIGIT}{{4}}[\s\-]?{_DEVANAGARI_DIGIT}{{5}}"
+)
+_AADHAAR_HINDI = re.compile(
+    rf"{_DEVANAGARI_DIGIT}{{4}}[\s\-]?{_DEVANAGARI_DIGIT}{{4}}[\s\-]?{_DEVANAGARI_DIGIT}{{4}}"
+)
+_HINDI_NAME = re.compile(
+    r"(?:श्री(?:मती)?|सुश्री|कुमार(?:ी)?)\s+[\u0900-\u097F][\u0900-\u097F\s]{2,30}"
+)
+_HINDI_ADDRESS = re.compile(
+    r"(?:गली|मोहल्ला|मकान|भवन|नगर|जिला|तहसील|ग्राम|पिन\s*कोड)"
+    r"[\s:,\-]+[\u0900-\u097F\d\s,\-]{5,60}"
+)
+
+_PII_PATTERNS = [
+    _EMAIL, _PHONE_IN, _PHONE_INTL, _AADHAAR, _PAN, _SSN, _CREDIT_CARD,
+    _PHONE_HINDI, _AADHAAR_HINDI, _HINDI_NAME, _HINDI_ADDRESS,
+]
 
 _BLOCKED_TOPICS = [
     re.compile(p, re.IGNORECASE)
     for p in [
         r"\b(how to (make|build|create) (a )?(bomb|weapon|explosive))\b",
         r"\b(synthesize|manufacture) (drugs|narcotics|methamphetamine)\b",
+        r"\b(hack(ing)?|exploit(ing)?) (into|a )?(server|system|account|password)\b",
+        r"\b(phishing|social engineer(ing)?)\s+(attack|scam|template)\b",
     ]
 ]
 

@@ -1,6 +1,6 @@
 """Sign-in, one-time links, roles and tenant isolation, through the real routes.
 
-They run on a real Postgres with the migrations applied and THEY EMPTY ITS TABLES, so they are
+They run on a real Postgres with the schema applied and THEY EMPTY ITS TABLES, so they are
 skipped unless you name a throwaway one:
 
     TEST_POSTGRES=localhost:5432 python -m pytest tests/platform

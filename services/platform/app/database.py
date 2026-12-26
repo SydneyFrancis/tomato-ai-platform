@@ -1,6 +1,6 @@
 """Connections to Postgres and Redis.
 
-Every database session is opened for one tenant, and row-level security (db/migrations/0001_schema.sql) then hides
+Every database session is opened for one tenant, and row-level security (db/schema.sql) then hides
 the rows of all others. PLATFORM (0) covers every tenant.
 """
 

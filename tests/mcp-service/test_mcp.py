@@ -1,6 +1,6 @@
 """The MCP endpoint and its tools, on an in-memory Redis.
 
-The SQL tools also need a Postgres with the migrations applied. They only read from it:
+The SQL tools also need a Postgres with the schema applied. They only read from it:
 TEST_POSTGRES=localhost:5432 python -m pytest tests/mcp-service
 """
 

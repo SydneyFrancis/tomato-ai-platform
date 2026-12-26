@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from .resolution_agent import RefundResolutionAgent
 from .alerts import run_alert_worker, run_anomaly_worker
 from .auth import block_cross_site_changes
 from .config import Settings
@@ -40,6 +39,7 @@ async def lifespan(app: FastAPI):
         )]
         app.state.agent = None
         if settings.agent_api_key:
+            from .resolution_agent import RefundResolutionAgent
             app.state.agent = RefundResolutionAgent(
                 services.store, services.refund_agent, settings.gateway_url, settings.agent_api_key, settings.agent_model,
             )

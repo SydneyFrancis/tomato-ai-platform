@@ -87,7 +87,7 @@ services:
 
   migrate:
     image: pgvector/pgvector:pg17
-    command: ["sh", "/db/migrate.sh"]
+    command: ["sh", "/db/init.sh"]
     environment:
       DATABASE_ADMIN_URL: postgresql://tomato_owner@postgres/tomato
       PGPASSWORD: ${POSTGRES_PASSWORD:-localdev}
