@@ -402,7 +402,7 @@ async def nl_to_sql(
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+        headers["X-Tomato-Internal-Token"] = api_key
     body = {
         "model": "qwen/qwen3.8-27b",
         "messages": [{"role": "user", "content": prompt}],
