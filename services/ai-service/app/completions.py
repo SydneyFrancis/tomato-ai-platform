@@ -22,8 +22,6 @@ except ImportError:
 
 import asyncio
 
-from sqlalchemy import text as sa_text
-
 from . import guardrails, trace
 from .cache import SemanticCache
 from .config import PLATFORM_TENANT, RETRY_429_DEFAULT_WAIT, RETRY_429_MAX, RETRY_429_MAX_WAIT, TRACE_PREVIEW_CHARS
@@ -211,7 +209,6 @@ async def _json_response(
                 "experiment_id": experiment_id, "variant": variant,
             }
             trace.emit_bg(redis_conn, trace_event)
-            asyncio.ensure_future(_persist_trace(db_sf, trace_event))
             return JSONResponse(result, headers={HEADER_PROVIDER: name})
         except _RateLimited:
             router.record_rate_limit(name)
@@ -276,7 +273,6 @@ async def _stream_response(
                         "experiment_id": experiment_id, "variant": variant,
                     }
                     trace.emit_bg(redis_conn, trace_event)
-                    asyncio.ensure_future(_persist_trace(db_sf, trace_event))
 
             return StreamingResponse(
                 _relay(),
@@ -375,45 +371,6 @@ def _extract_stream_content(chunks: list[bytes]) -> str:
                 except Exception:
                     pass
     return "".join(parts)
-
-
-async def _persist_trace(db_sf: Any, ev: dict) -> None:
-    if db_sf is None:
-        return
-    try:
-        async with db_sf() as session:
-            await session.execute(
-                sa_text("SELECT set_config('app.tenant_id', :tid, true)"),
-                {"tid": str(ev["tenant_id"])},
-            )
-            await session.execute(
-                sa_text(
-                    "INSERT INTO request_traces "
-                    "(tenant_id, stream_id, request_id, trace_id, source, provider, model, "
-                    "status, latency_ms, prompt_tokens, completion_tokens, "
-                    "experiment_id, variant, created_at) "
-                    "VALUES (:tid, :sid, :rid, :trc, 'ai-service', :provider, :model, "
-                    ":status, :latency, :ptok, :ctok, :eid, :var, now()) "
-                    "ON CONFLICT DO NOTHING"
-                ),
-                {
-                    "tid": ev["tenant_id"],
-                    "sid": f"{ev.get('request_id', '')}-{ev.get('provider', '')}",
-                    "rid": ev.get("request_id", ""),
-                    "trc": ev.get("trace_id", ""),
-                    "provider": ev.get("provider"),
-                    "model": ev.get("model"),
-                    "status": ev.get("status", 200),
-                    "latency": ev.get("latency_ms", 0),
-                    "ptok": ev.get("prompt_tokens", 0),
-                    "ctok": ev.get("completion_tokens", 0),
-                    "eid": ev.get("experiment_id"),
-                    "var": ev.get("variant"),
-                },
-            )
-            await session.commit()
-    except Exception as exc:
-        log.debug("trace persist failed (non-critical): %s", exc)
 
 
 def _usage(result: dict, key: str) -> int:

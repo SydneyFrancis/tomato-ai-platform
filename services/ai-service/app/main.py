@@ -9,9 +9,12 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text as sa_text
 
+import asyncio
+
 from . import otel_exporter
 from .cache import SemanticCache
 from .completions import handle_completions
+from . import trace as trace_mod
 from .config import PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_LLAMACPP, PROVIDER_OLLAMA, PROVIDER_OPENAI, Settings
 from .health_checker import HealthChecker
 from .database import create_engine, create_session_factory
@@ -91,6 +94,9 @@ async def lifespan(app: FastAPI):
     if health_checker:
         health_checker.start()
 
+    rdb_consumer = aioredis.from_url(settings.redis_url, decode_responses=False, max_connections=10)
+    consumer_task = asyncio.create_task(trace_mod.run_consumer(rdb_consumer, db_sf))
+
     app.state.redis = rdb
     app.state.router = router
     app.state.cache = cache
@@ -98,6 +104,12 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    consumer_task.cancel()
+    try:
+        await consumer_task
+    except asyncio.CancelledError:
+        pass
+    await rdb_consumer.aclose()
     if health_checker:
         await health_checker.stop()
     for p in router._providers.values():
