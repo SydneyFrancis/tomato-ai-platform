@@ -15,10 +15,14 @@ async def eval_create_team(request: Request, store: Store = Depends(get_store)):
     Every field is optional: name, rpm, tok_limit, budget_inr, blocked_topics.
     """
     body = await request.json()
-    inr_micro = int(body.get("budget_inr", DEFAULT_INR_LIMIT) * MICRO_INR)
+    budget_inr = body.get("budget_inr", DEFAULT_INR_LIMIT)
+    inr_micro = int(budget_inr * MICRO_INR)
+    tok_limit = body.get("tok_limit", DEFAULT_TOK_LIMIT)
+    if "budget_inr" in body and budget_inr == 0:
+        tok_limit = 0
     team = await store.create_team(
         str(body.get("name", "")),
-        tok_limit=body.get("tok_limit", DEFAULT_TOK_LIMIT),
+        tok_limit=tok_limit,
         inr_limit_micro=inr_micro,
     )
     blocked = body.get("blocked_topics")

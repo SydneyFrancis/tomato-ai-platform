@@ -100,7 +100,7 @@ class CompletionService:
             cache_key=CacheKey.of(req) if use_cache else None,
         )
         if blocked:
-            return self._refuse(call, 400, "blocked_topic", "Request blocked by content policy.")
+            return self._refuse(call, 451, "blocked_topic", "Request blocked by content policy.")
 
         if budget_remaining is not None:
             budget_remaining -= count_messages(req["messages"], req["model"])
