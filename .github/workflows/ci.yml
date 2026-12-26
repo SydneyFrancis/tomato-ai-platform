@@ -85,20 +85,20 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     needs: [go, python, database, docker-build]
     runs-on: ubuntu-latest
+    env:
+      SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
     steps:
-      - uses: actions/checkout@v4
       - name: Deploy to Oracle Cloud
-        env:
-          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        if: env.DEPLOY_HOST != ''  # without the two secrets, deployment is done by hand
         run: |
           mkdir -p ~/.ssh
           echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh -o StrictHostKeyChecking=no -i ~/.ssh/deploy_key opc@"$DEPLOY_HOST" <<'REMOTE'
+          ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/deploy_key opc@"$DEPLOY_HOST" <<'REMOTE'
             set -e
             cd /home/opc/tomato-ai-platform
-            git pull origin develop
-            docker compose build --parallel
+            git pull --ff-only origin develop
+            docker compose build
             docker compose up -d --remove-orphans
           REMOTE
