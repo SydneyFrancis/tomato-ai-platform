@@ -1,3 +1,11 @@
+{
+	# Both http:// and https:// answer, so API clients can use either.
+	auto_https disable_redirects
+	# A client that opens an IP address does not say which host it wants.
+	default_sni {$PUBLIC_HOST:localhost}
+	skip_install_trust
+}
+
 (routes) {
 	header {
 		Content-Security-Policy "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -30,11 +38,18 @@
 	}
 }
 
-:80 {
+:80, :443 {
 	import routes
 }
 
-:443 {
-	tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
+https://{$PUBLIC_HOST:localhost} {
+	tls {
+		# Let's Encrypt certifies IP addresses only with this profile. Caddy renews in time.
+		issuer acme {
+			profile shortlived
+		}
+		# For localhost, and whenever Let's Encrypt cannot be reached
+		issuer internal
+	}
 	import routes
 }

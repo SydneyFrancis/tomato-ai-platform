@@ -166,13 +166,8 @@ GEMINI_API_KEY=AIza...                             # optional, for real Gemini c
 No API key is needed: without one, llama.cpp answers, and the mock provider is the last fallback.
 Set `DEFAULT_PROVIDER=mock` to get mock replies without downloading a model.
 
-Caddy needs a certificate in `certs/` (git-ignored). For local use:
-
-```bash
-mkdir -p certs
-openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=localhost" \
-  -keyout certs/server.key -out certs/server.crt
-```
+Caddy gets its certificate by itself. On a public server, set `PUBLIC_HOST` to its domain or IP address, and Caddy requests
+the certificate from Let's Encrypt and renews it. For `localhost` it makes its own.
 
 ### 2. Start the stack
 
@@ -254,6 +249,7 @@ All configuration is via environment variables. Nothing secret is in the reposit
 | `AI_WORKERS` | No | ai-service processes (default: `4`). Each has up to 5 database connections; keep the total below `max_connections` |
 | `AGENT_API_KEY` | No | Team API key the refund agent uses to call the gateway. Without it `/api/agent/chat` returns 503 |
 | `PORTAL_ORIGIN` | No | Exact browser address of the admin portal. Changes sent from any other origin get a 403, except the `https` version of an `http` address (default: `http://localhost:3000`) |
+| `PUBLIC_HOST` | No | Domain or public IP address that Caddy gets a certificate for (default: `localhost`) |
 | `COOKIE_SECURE` | No | `true` once the portal is on HTTPS (default: `false`) |
 | `TOMATO_TEST_HOOKS` | No | Set to `true` to enable `/api/eval/team` and `/api/eval/providers` |
 | `GATEWAY_PORT` | No | Host port mapped to the gateway (default: `8080`) |
@@ -544,7 +540,7 @@ tomato-ai-platform/
 │   └── tests/
 ├── ARCHITECTURE.md
 ├── tests/                        # One folder per Python service, and e2e_test.py
-├── Caddyfile                     # Public routes, TLS from certs/
+├── Caddyfile                     # Public routes, automatic TLS certificate
 └── docker-compose.yml            # The full stack: 13 services, plus db init which runs once
 ```
 

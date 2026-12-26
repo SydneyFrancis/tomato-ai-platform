@@ -22,6 +22,15 @@ How the platform is built, and why. Setup, API and operation are in the [README]
                                               │
                                               ▼
             ┌─────────────────────────────────────────────────────────────┐
+            │               CADDY (reverse proxy :80, :443)               │
+            │                                                             │
+            │   The only public entry: TLS, security headers, routing     │
+            │   /v1/*, /healthz ──► gateway      /api/* ──► platform      │
+            │   /mcp, /tools/*  ──► mcp-service  the rest ──► admin-ui    │
+            └────────────────────────────┬────────────────────────────────┘
+                                         │
+                                         ▼
+            ┌─────────────────────────────────────────────────────────────┐
             │                     GATEWAY (Go :8080)                      │
             │                                                             │
             │   Bearer token ──► SHA-256 ──► Redis key lookup             │
@@ -71,7 +80,8 @@ How the platform is built, and why. Setup, API and operation are in the [README]
    └──────────────────────────────┘    └────────────────────────────┘
 ```
 
-The gateway only decides who may send a request and what it costs. ai-service does everything that has to do with the
+Caddy is a ready-made reverse proxy in its own container, configured in the [Caddyfile](Caddyfile). It decides only where a
+request goes. The gateway only decides who may send a request and what it costs. ai-service does everything that has to do with the
 content of a request. platform is the control plane: it is not needed to answer a request that is already allowed.
 
 ## The path of a request
@@ -79,12 +89,14 @@ content of a request. platform is the control plane: it is not needed to answer 
 ```mermaid
 sequenceDiagram
     participant C as Client
+    participant E as Caddy
     participant G as Gateway
     participant R as Redis
     participant A as ai-service
     participant P as Postgres
     participant M as Provider
-    C->>G: POST /v1/chat/completions
+    C->>E: POST /v1/chat/completions
+    E->>G: the same request, without TLS
     G->>R: admit.lua: key, team, requests per minute, budget
     R-->>G: allowed, tokens left, policies
     G->>A: request with internal headers
@@ -98,7 +110,8 @@ sequenceDiagram
         M-->>A: answer, or the next provider after an error
     end
     A-->>G: JSON or stream
-    G-->>C: JSON or stream
+    G-->>E: JSON or stream
+    E-->>C: JSON or stream
     Note over G,A: The hot path ends here. The rest never delays an answer.
     G-)R: settle.lua: real usage and ledger entry, release.lua: reservation
     A-)R: trace event
@@ -211,6 +224,17 @@ similar and need different answers. So the cache compares in two steps:
 This gives fewer hits than pure similarity, and no answers to a different question. A hit costs no budget. Clients can
 send `X-Tomato-Cache: off` where every answer should be new.
 
+### One public entry
+
+Only Caddy listens on public ports. All other services are published on the server's own loopback address at most, so
+the gateway, the portal and the MCP service share one address, one certificate and one set of security headers.
+
+- **Certificate**: Caddy requests it from Let's Encrypt for `PUBLIC_HOST`, a domain or an IP address, and renews it by
+  itself. For `localhost`, or while Let's Encrypt cannot be reached, it issues its own. The volume `caddy-data` keeps it.
+- **HTTP and HTTPS** both answer, so API clients can use either.
+- **No business rules**: keys, budgets and limits are checked in the gateway, sessions and roles in platform. So Caddy
+  can be replaced by a cloud load balancer without a change in the services.
+
 ### Concurrency and connection pools
 
 - **Gateway**: goroutines. Traces and settlement run after the response, with a bounded buffer and a graceful shutdown.
@@ -247,7 +271,7 @@ safety net. Redis keys contain the tenant number.
 |------------|--------------|
 | A provider | The next one answers, also for streams until the first piece of text is sent |
 | All providers | `502 all_providers_failed` |
-| Postgres is down | Completions keep working without cache and experiments. Traces and charges wait in Redis and are saved later. The portal does not work |
+| Postgres is down | Completions keep working without cache and experiments. Traces and charges wait in Redis and are saved later. The portal is back as soon as Postgres is |
 | Postgres does not answer | The same, after at most 1 s for each of the two lookups |
 | Redis | `503 limits_unavailable`: without budgets and limits no request is let through |
 | Redis lost its data | Teams, keys, prices and budget totals are restored from Postgres when platform starts |

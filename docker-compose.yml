@@ -302,9 +302,11 @@ services:
     ports:
       - "0.0.0.0:80:80"
       - "0.0.0.0:443:443"
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./certs:/etc/caddy/certs:ro
+      - caddy-data:/data
     depends_on:
       - gateway
       - admin-ui
@@ -316,3 +318,4 @@ volumes:
   postgres-readonly-data:
   postgres-backups:
   llamacpp-models:
+  caddy-data:
