@@ -13,6 +13,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -38,6 +39,7 @@ const (
 	perMessageTokens    = 4
 	healthcheckArg      = "-healthcheck"
 	toolCallID          = "call_mock_1"
+	toolCallTokens      = 5
 )
 
 var replyWords = strings.Fields("This is a deterministic reply from the Tomato mock provider.")
@@ -58,15 +60,28 @@ type scriptToolCall struct {
 	Arguments string `json:"arguments"`
 }
 
-func parseScript(h string) *mockScript {
-	if h == "" {
-		return nil
-	}
+// parseScript returns an empty script, which changes nothing, when the header
+// is missing or not valid JSON.
+func parseScript(h string) mockScript {
 	var s mockScript
 	if json.Unmarshal([]byte(h), &s) != nil {
-		return nil
+		return mockScript{}
 	}
-	return &s
+	return s
+}
+
+func orDefault[T any](override *T, fallback T) T {
+	if override != nil {
+		return *override
+	}
+	return fallback
+}
+
+func milliseconds(override *int, fallback time.Duration) time.Duration {
+	if override == nil {
+		return fallback
+	}
+	return time.Duration(*override) * time.Millisecond
 }
 
 type messageToolCall struct {
@@ -114,6 +129,9 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": []any{map[string]any{"id": defaultModel, "object": "model"}}})
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	addr := envStr("LISTEN_ADDR", defaultListenAddr)
 	s.log.Info("mock provider listening", "addr", addr)
@@ -132,11 +150,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 
 	script := parseScript(r.Header.Get(scriptHeader))
 
-	fail := r.Header.Get(behaviorHeader)
-	if script != nil && script.Fail != "" {
-		fail = script.Fail
-	}
-	switch fail {
+	switch cmp.Or(script.Fail, r.Header.Get(behaviorHeader)) {
 	case "429":
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "mock rate limit")
@@ -153,68 +167,41 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	if model == "" || model == "auto" {
 		model = defaultModel
 	}
-	if script != nil && script.Model != "" {
-		model = script.Model
-	}
+	model = cmp.Or(script.Model, model)
 
 	id := fmt.Sprintf("chatcmpl-mock-%d", time.Now().UnixNano())
 	created := time.Now().Unix()
-	promptTokens := estimatePrompt(req.Messages)
-	if script != nil && script.PromptTokens != nil {
-		promptTokens = *script.PromptTokens
-	}
+	promptTokens := orDefault(script.PromptTokens, estimatePrompt(req.Messages))
 
-	useTool := len(req.Tools) > 0 && nextToolIndex(req.Messages, req.Tools) >= 0
-	if script != nil && script.ToolCall != nil {
-		useTool = true
+	call := script.ToolCall
+	if call == nil {
+		call = nextToolCall(req.Messages, req.Tools)
 	}
-	if script != nil && script.Reply != "" {
-		useTool = false
-	}
-
 	words := replyWords
-	if script != nil && script.Reply != "" {
+	switch {
+	case script.Reply != "":
+		call = nil
 		words = strings.Fields(script.Reply)
-	} else if !useTool && looksLikeJudge(req.Messages) {
+	case call == nil && looksLikeJudge(req.Messages):
 		words = []string{"0.85"}
 	}
-
 	completionTokens := len(words)
-	if useTool {
-		completionTokens = 5
+	if call != nil {
+		completionTokens = toolCallTokens
 	}
-	if script != nil && script.CompletionTokens != nil {
-		completionTokens = *script.CompletionTokens
-	}
-
-	firstToken := s.firstToken
-	perToken := s.perToken
-	if script != nil && script.FirstTokenMS != nil {
-		firstToken = time.Duration(*script.FirstTokenMS) * time.Millisecond
-	}
-	if script != nil && script.TokenMS != nil {
-		perToken = time.Duration(*script.TokenMS) * time.Millisecond
-	}
+	completionTokens = orDefault(script.CompletionTokens, completionTokens)
 
 	usage := map[string]int{"prompt_tokens": promptTokens, "completion_tokens": completionTokens, "total_tokens": promptTokens + completionTokens}
 	w.Header().Set(providerHeader, providerName)
 
-	if !sleep(r, firstToken) {
+	if !sleep(r, milliseconds(script.FirstTokenMS, s.firstToken)) {
 		return
 	}
 	if !req.Stream {
 		msg := map[string]any{"role": "assistant", "content": strings.Join(words, " ")}
 		finish := "stop"
-		if useTool {
-			tcName := toolCallID
-			tcArgs := "{}"
-			if script != nil && script.ToolCall != nil {
-				tcName = script.ToolCall.Name
-				tcArgs = script.ToolCall.Arguments
-			} else if idx := nextToolIndex(req.Messages, req.Tools); idx >= 0 {
-				tcName = req.Tools[idx].Function.Name
-			}
-			msg = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{toolCall(tcName, tcArgs, true)}}
+		if call != nil {
+			msg = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{toolCall(call.Name, call.Arguments)}}
 			finish = "tool_calls"
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -229,7 +216,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
-	send := func(choices []any, u any) bool {
+	send := func(choices []any, u map[string]int) bool {
 		payload, _ := json.Marshal(map[string]any{
 			"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
 			"choices": choices, "usage": u,
@@ -239,48 +226,32 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		}
 		return rc.Flush() == nil
 	}
-	delta := func(d map[string]any, finish any) []any {
-		return []any{map[string]any{"index": 0, "delta": d, "finish_reason": finish}}
+	sendDelta := func(delta map[string]any, finish any) bool {
+		return send([]any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}}, nil)
 	}
 	includeUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
-	var nullUsage any
-	if useTool {
-		tcName := toolCallID
-		tcArgs := "{}"
-		if script != nil && script.ToolCall != nil {
-			tcName = script.ToolCall.Name
-			tcArgs = script.ToolCall.Arguments
-		} else if idx := nextToolIndex(req.Messages, req.Tools); idx >= 0 {
-			tcName = req.Tools[idx].Function.Name
-		}
-		call := toolCall(tcName, "", true)
-		if !send(delta(map[string]any{"role": "assistant", "tool_calls": []any{call}}, nil), nullUsage) {
-			return
-		}
-		args := map[string]any{"index": 0, "function": map[string]any{"arguments": tcArgs}}
-		if !send(delta(map[string]any{"tool_calls": []any{args}}, nil), nullUsage) {
-			return
-		}
-		if !send(delta(map[string]any{}, "tool_calls"), nullUsage) {
+	finish := "stop"
+	if call != nil {
+		finish = "tool_calls"
+		args := map[string]any{"index": 0, "function": map[string]any{"arguments": call.Arguments}}
+		if !sendDelta(map[string]any{"role": "assistant", "tool_calls": []any{toolCall(call.Name, "")}}, nil) ||
+			!sendDelta(map[string]any{"tool_calls": []any{args}}, nil) {
 			return
 		}
 	} else {
+		perToken := milliseconds(script.TokenMS, s.perToken)
 		for i, word := range words {
-			text := word
-			if i > 0 {
-				text = " " + word
-			}
-			d := map[string]any{"content": text}
+			delta := map[string]any{"content": " " + word}
 			if i == 0 {
-				d["role"] = "assistant"
+				delta = map[string]any{"role": "assistant", "content": word}
 			}
-			if !send(delta(d, nil), nullUsage) || !sleep(r, perToken) {
+			if !sendDelta(delta, nil) || !sleep(r, perToken) {
 				return
 			}
 		}
-		if !send(delta(map[string]any{}, "stop"), nullUsage) {
-			return
-		}
+	}
+	if !sendDelta(map[string]any{}, finish) {
+		return
 	}
 	if includeUsage && !send([]any{}, usage) {
 		return
@@ -298,10 +269,8 @@ func looksLikeJudge(msgs []message) bool {
 	return false
 }
 
-func nextToolIndex(msgs []message, tools []tool) int {
-	if len(tools) == 0 {
-		return -1
-	}
+// nextToolCall picks the first tool the assistant has not called yet.
+func nextToolCall(msgs []message, tools []tool) *scriptToolCall {
 	called := map[string]bool{}
 	for _, m := range msgs {
 		if m.Role == "assistant" {
@@ -310,20 +279,19 @@ func nextToolIndex(msgs []message, tools []tool) int {
 			}
 		}
 	}
-	for i, t := range tools {
+	for _, t := range tools {
 		if !called[t.Function.Name] {
-			return i
+			return &scriptToolCall{Name: t.Function.Name, Arguments: "{}"}
 		}
 	}
-	return -1
+	return nil
 }
 
-func toolCall(name, arguments string, withIndex bool) map[string]any {
-	call := map[string]any{"id": toolCallID, "type": "function", "function": map[string]any{"name": name, "arguments": arguments}}
-	if withIndex {
-		call["index"] = 0
+func toolCall(name, arguments string) map[string]any {
+	return map[string]any{
+		"index": 0, "id": toolCallID, "type": "function",
+		"function": map[string]any{"name": name, "arguments": arguments},
 	}
-	return call
 }
 
 func estimatePrompt(messages []message) int {

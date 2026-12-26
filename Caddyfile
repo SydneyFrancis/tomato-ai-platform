@@ -5,6 +5,15 @@
 	handle /healthz {
 		reverse_proxy gateway:8080
 	}
+	handle /mcp {
+		reverse_proxy mcp-service:8002
+	}
+	handle /tools {
+		reverse_proxy mcp-service:8002
+	}
+	handle /tools/* {
+		reverse_proxy mcp-service:8002
+	}
 	handle /api/* {
 		reverse_proxy platform:8001
 	}

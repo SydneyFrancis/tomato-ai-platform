@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -56,8 +57,9 @@ TOOL_DEFINITIONS = [
             "Read trace events from the platform's observability stream. "
             "Supports filtering by tenant, model, provider, status code, time window, "
             "and prompt/response content (substring match on first 200 chars). "
-            "Each trace contains: request_id, tenant_id, provider, model, status, "
-            "latency_ms, prompt_tokens, completion_tokens, prompt_preview, response_preview, timestamp."
+            "Each trace contains: request_id, tenant_id, provider, model, policy, status, latency_ms, "
+            "prompt_tokens, completion_tokens, cost_micro (micro-INR), cache_hit, fallback, prompt_preview, "
+            "response_preview, ts."
         ),
         "parameters": {
             "type": "object",
@@ -170,7 +172,6 @@ async def sql_query(
     except (ValueError, TypeError):
         return {"error": "tenant_id must be an integer"}
     async with sf() as session:
-        await session.execute(text("SET default_transaction_read_only = on"))
         if safe_tid is not None and safe_tid > 0:
             await session.execute(
                 text("SELECT set_config('app.tenant_id', :tid, true)"),
@@ -188,7 +189,6 @@ async def sql_query(
 async def list_tables(sf: async_sessionmaker[AsyncSession]) -> dict[str, Any]:
     """Return all public tables and their columns."""
     async with sf() as session:
-        await session.execute(text("SET default_transaction_read_only = on"))
         result = await session.execute(SCHEMA_QUERY)
         rows = result.fetchall()
     tables: dict[str, list[dict]] = {}
@@ -199,6 +199,28 @@ async def list_tables(sf: async_sessionmaker[AsyncSession]) -> dict[str, Any]:
             "nullable": nullable == "YES",
         })
     return {"tables": tables}
+
+
+async def _trace_events(
+    rdb: aioredis.Redis, tenant_id: int, since_seconds: int | None, count: int | None = None,
+) -> list[tuple[str, dict]]:
+    """Newest first. Tenant 0 covers every tenant, and count applies to each of them."""
+    since = str(int((time.time() - since_seconds) * 1000)) if since_seconds else "-"
+    tenants = [tenant_id]
+    if tenant_id == PLATFORM_TENANT:
+        tenants += [int(t) for t in await rdb.hgetall("tenants")]
+    events = []
+    for tid in tenants:
+        for entry_id, fields in await rdb.xrevrange(f"{TRACE_STREAM_PREFIX}{tid}", min=since, count=count):
+            try:
+                events.append((entry_id, json.loads(fields.get("data") or fields.get("event") or "")))
+            except (json.JSONDecodeError, TypeError):
+                continue
+    return sorted(events, key=lambda e: tuple(map(int, e[0].split("-"))), reverse=True)
+
+
+def _contains(event: dict, field: str, wanted: str | None) -> bool:
+    return not wanted or wanted.lower() in (event.get(field) or "").lower()
 
 
 async def get_traces(
@@ -219,50 +241,18 @@ async def get_traces(
     which match against the prompt_preview and response_preview fields stored
     in traces (first 200 chars of the last user message and assistant response).
     """
-    since_ms = str(int((time.time() - since_seconds) * 1000)) if since_seconds else "-"
-    if tenant_id == PLATFORM_TENANT:
-        tenants_raw = await rdb.hgetall("tenants")
-        tids = [PLATFORM_TENANT, *[int(t) for t in tenants_raw]]
-    else:
-        tids = [tenant_id]
-
-    fetch_count = count * 4 if (prompt_contains or response_contains) else count * 2
-    raw_events: list[tuple[str, dict]] = []
-    for tid in tids:
-        entries = await rdb.xrevrange(f"{TRACE_STREAM_PREFIX}{tid}", min=since_ms, count=fetch_count)
-        for entry_id, fields in entries:
-            try:
-                ev = json.loads(fields.get("data") or fields.get("event") or "")
-                raw_events.append((entry_id, ev))
-            except (json.JSONDecodeError, TypeError):
-                continue
-
-    raw_events.sort(key=lambda e: tuple(map(int, e[0].split("-"))), reverse=True)
-
-    prompt_lower = prompt_contains.lower() if prompt_contains else None
-    response_lower = response_contains.lower() if response_contains else None
-
-    filtered = []
-    for entry_id, ev in raw_events:
-        if trace_id and ev.get("trace_id") != trace_id:
-            continue
-        if model and ev.get("model") != model:
-            continue
-        if provider and ev.get("provider") != provider:
-            continue
-        if status_code is not None and int(ev.get("status", 0)) != status_code:
-            continue
-        if prompt_lower:
-            preview = (ev.get("prompt_preview") or "").lower()
-            if prompt_lower not in preview:
-                continue
-        if response_lower:
-            preview = (ev.get("response_preview") or "").lower()
-            if response_lower not in preview:
-                continue
-        filtered.append({**ev, "_id": entry_id})
-        if len(filtered) >= count:
-            break
+    # Some of what is read is filtered out below, more of it when searching in the text.
+    fetch_count = count * (4 if prompt_contains or response_contains else 2)
+    filtered = [
+        {**ev, "_id": entry_id}
+        for entry_id, ev in await _trace_events(rdb, tenant_id, since_seconds, fetch_count)
+        if (not trace_id or ev.get("trace_id") == trace_id)
+        and (not model or ev.get("model") == model)
+        and (not provider or ev.get("provider") == provider)
+        and (status_code is None or int(ev.get("status", 0)) == status_code)
+        and _contains(ev, "prompt_preview", prompt_contains)
+        and _contains(ev, "response_preview", response_contains)
+    ][:count]
 
     return {
         "traces": filtered,
@@ -286,55 +276,22 @@ async def get_analytics(
     window_seconds: int = 3600,
 ) -> dict[str, Any]:
     """Compute latency percentiles and error rates over a time window."""
-    since_ms = str(int((time.time() - window_seconds) * 1000))
-    if tenant_id == PLATFORM_TENANT:
-        tenants_raw = await rdb.hgetall("tenants")
-        tids = [PLATFORM_TENANT, *[int(t) for t in tenants_raw]]
-    else:
-        tids = [tenant_id]
+    events = [ev for _, ev in await _trace_events(rdb, tenant_id, window_seconds) if "latency_ms" in ev]
+    latencies = sorted(float(ev["latency_ms"]) for ev in events)
+    total = len(events)
+    errors = sum(int(ev.get("status", 0)) >= 400 for ev in events)
 
-    events: list[dict] = []
-    for tid in tids:
-        entries = await rdb.xrevrange(f"{TRACE_STREAM_PREFIX}{tid}", min=since_ms)
-        for _, fields in entries:
-            try:
-                events.append(json.loads(fields.get("data") or fields.get("event") or ""))
-            except (json.JSONDecodeError, TypeError):
-                continue
-
-    latencies: list[float] = []
-    total = errors = 0
-    per_model: dict[str, int] = {}
-    per_provider: dict[str, int] = {}
-
-    for ev in events:
-        if "latency_ms" not in ev:
-            continue
-        total += 1
-        lat = float(ev["latency_ms"])
-        latencies.append(lat)
-        if int(ev.get("status", 0)) >= 400:
-            errors += 1
-        m = ev.get("model", "unknown")
-        per_model[m] = per_model.get(m, 0) + 1
-        p = ev.get("provider", "unknown")
-        per_provider[p] = per_provider.get(p, 0) + 1
-
-    def pct(arr: list[float], p: float) -> float:
-        if not arr:
-            return 0.0
-        s = sorted(arr)
-        idx = int(len(s) * p / 100)
-        return round(s[min(idx, len(s) - 1)], 1)
+    def percentile(p: int) -> float:
+        return round(latencies[min(total * p // 100, total - 1)], 1) if latencies else 0.0
 
     return {
         "window_seconds": window_seconds,
         "total_requests": total,
         "total_errors": errors,
         "error_rate": round(errors / total * 100, 1) if total else 0,
-        "latency": {"p50": pct(latencies, 50), "p95": pct(latencies, 95), "p99": pct(latencies, 99)},
-        "by_model": per_model,
-        "by_provider": per_provider,
+        "latency": {f"p{p}": percentile(p) for p in (50, 95, 99)},
+        "by_model": Counter(ev.get("model") or "none" for ev in events),
+        "by_provider": Counter(ev.get("provider") or "none" for ev in events),
     }
 
 
@@ -347,7 +304,6 @@ async def get_eval_results(
     """Query eval run results with scores."""
     limit = min(max(1, limit), MAX_SQL_ROWS)
     async with sf() as session:
-        await session.execute(text("SET default_transaction_read_only = on"))
         if run_id:
             result = await session.execute(text(
                 "SELECT r.run_id, r.prompt_id, r.dataset_id, r.status, r.versions, r.models, "
@@ -386,7 +342,6 @@ async def get_team_stats(
 ) -> dict[str, Any]:
     """Get budget usage, token counts, and config for a team."""
     async with sf() as session:
-        await session.execute(text("SET default_transaction_read_only = on"))
         result = await session.execute(text(
             "SELECT tenant_id, name, status, tok_limit, inr_limit_micro, routing_policy "
             "FROM tenants WHERE tenant_id = :tid"
@@ -398,20 +353,17 @@ async def get_team_stats(
     budget = await rdb.hgetall(f"bud:{tenant_id}")
     team["tok_used"] = int(budget.get("tok_used", 0))
     team["inr_used_micro"] = int(budget.get("inr_used_micro", 0))
-    trace_count = await rdb.xlen(f"{TRACE_STREAM_PREFIX}{tenant_id}")
-    team["trace_event_count"] = trace_count
+    team["trace_event_count"] = await rdb.xlen(f"{TRACE_STREAM_PREFIX}{tenant_id}")
     return {"team": team}
 
 
 async def get_experiment_metrics(
     sf: async_sessionmaker[AsyncSession],
-    rdb: aioredis.Redis,
     tenant_id: int,
     experiment_id: str,
 ) -> dict[str, Any]:
     """Get per-variant metrics for an A/B experiment."""
     async with sf() as session:
-        await session.execute(text("SET default_transaction_read_only = on"))
         exp = (await session.execute(text(
             "SELECT experiment_id, name, status, traffic_pct, variant_a, variant_b "
             "FROM ab_experiments WHERE tenant_id = :tid AND experiment_id = :eid"

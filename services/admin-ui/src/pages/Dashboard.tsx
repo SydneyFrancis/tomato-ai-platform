@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend } from "chart.js";
 import { Bar, Doughnut } from "react-chartjs-2";
 import { api, DashboardStats, DashboardAnalytics, formatINR, PLATFORM, teamLabel, TraceEvent } from "../api";
 import StatCard from "../components/StatCard";
+import { ErrorText, Pill, TABLE_CARD, TABLE_HEAD, useAction } from "../components/ui";
 import { useSession } from "../session";
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend);
@@ -15,13 +16,13 @@ function relativeTime(ts: number): string {
   return `${Math.round(diff / 86400)}d ago`;
 }
 
+function ErrorRate({ value }: { value: number }) {
+  return <span className={value > 0 ? "text-red-600 font-medium" : "text-green-600"}>{value}%</span>;
+}
 
 function LatencyChart({ timeline }: { timeline: DashboardAnalytics["timeline"] }) {
   if (!timeline.length) return <p className="text-gray-400 text-sm">No data in this window</p>;
-  const labels = timeline.map((b) => {
-    const t = new Date(b.ts * 1000);
-    return `${t.getHours().toString().padStart(2, "0")}:${t.getMinutes().toString().padStart(2, "0")}`;
-  });
+  const labels = timeline.map((b) => new Date(b.ts * 1000).toTimeString().slice(0, 5));
   const data = {
     labels,
     datasets: [
@@ -83,26 +84,18 @@ export default function Dashboard() {
   const [traces, setTraces] = useState<TraceEvent[]>([]);
   const [window, setWindow] = useState<WindowKey>("1h");
   const [expandedTrace, setExpandedTrace] = useState<string | null>(null);
-  const [err, setErr] = useState("");
+  const { err, run } = useAction();
 
-  const load = async () => {
-    try {
-      const [s, a, t] = await Promise.all([
-        api.dashboardStats(),
-        api.analytics(WINDOWS[window]),
-        api.traces(20),
-      ]);
+  useEffect(() => {
+    run(async () => {
+      const [s, a, t] = await Promise.all([api.dashboardStats(), api.analytics(WINDOWS[window]), api.traces(20)]);
       setStats(s);
       setAnalytics(a);
       setTraces(t);
-    } catch (e: any) {
-      setErr(e.message);
-    }
-  };
+    });
+  }, [window]);
 
-  useEffect(() => { load(); }, [window]);
-
-  if (err) return <p className="text-red-600">Error: {err}</p>;
+  if (err) return <ErrorText>{err}</ErrorText>;
   if (!stats || !analytics) return <p className="text-gray-400">Loading...</p>;
 
   const names = Object.fromEntries((user?.tenants ?? []).map((t) => [t.tenant_id, t.name]));
@@ -152,7 +145,6 @@ export default function Dashboard() {
           <div className="flex items-center gap-4 text-xs text-gray-500">
             <span className="flex items-center gap-1"><span className="w-3 h-3 bg-tomato-500 rounded" /> p50</span>
             <span className="flex items-center gap-1"><span className="w-3 h-3 bg-orange-200 rounded" /> p95</span>
-            <span className="flex items-center gap-1"><span className="w-2 h-2 bg-red-500 rounded-full" /> errors</span>
           </div>
         </div>
         <LatencyChart timeline={analytics.timeline} />
@@ -181,9 +173,7 @@ export default function Dashboard() {
                     <td className="py-1.5 text-right text-gray-500">{p.latency.p50}ms</td>
                     <td className="py-1.5 text-right text-gray-500">{p.latency.p95}ms</td>
                     <td className="py-1.5 text-right">
-                      <span className={p.error_rate > 0 ? "text-red-600 font-medium" : "text-green-600"}>
-                        {p.error_rate}%
-                      </span>
+                      <ErrorRate value={p.error_rate} />
                     </td>
                   </tr>
                 ))}
@@ -203,7 +193,7 @@ export default function Dashboard() {
         <h3 className="text-sm font-medium text-gray-700 mb-3">By team</h3>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead className="bg-gray-50 text-gray-500 text-xs uppercase">
+            <thead className={TABLE_HEAD}>
               <tr>
                 <th className="px-4 py-2 text-left">Team</th>
                 <th className="px-4 py-2 text-right">Requests</th>
@@ -224,9 +214,7 @@ export default function Dashboard() {
                   <td className="px-4 py-2 text-right text-gray-500">{t.latency.p95}ms</td>
                   <td className="px-4 py-2 text-right">{t.errors}</td>
                   <td className="px-4 py-2 text-right">
-                    <span className={t.error_rate > 0 ? "text-red-600 font-medium" : "text-green-600"}>
-                      {t.error_rate}%
-                    </span>
+                    <ErrorRate value={t.error_rate} />
                   </td>
                 </tr>
               ))}
@@ -237,9 +225,9 @@ export default function Dashboard() {
 
       {/* Recent traces */}
       <h3 className="text-lg font-medium mb-3">Recent traces</h3>
-      <div className="bg-white rounded-lg shadow-sm border overflow-x-auto">
+      <div className={TABLE_CARD}>
         <table className="w-full text-sm">
-          <thead className="bg-gray-50 text-gray-500 text-xs uppercase">
+          <thead className={TABLE_HEAD}>
             <tr>
               <th className="px-4 py-3 text-left">Time</th>
               <th className="px-4 py-3 text-left">Team</th>
@@ -251,8 +239,8 @@ export default function Dashboard() {
             </tr>
           </thead>
           <tbody className="divide-y">
-            {traces.map((t) => (<>
-              <tr key={t._id} className="hover:bg-gray-50 cursor-pointer" onClick={() => setExpandedTrace(expandedTrace === t._id ? null : t._id)}>
+            {traces.map((t) => (<Fragment key={t._id}>
+              <tr className="hover:bg-gray-50 cursor-pointer" onClick={() => setExpandedTrace(expandedTrace === t._id ? null : t._id)}>
                 <td className="px-4 py-2 text-gray-500 whitespace-nowrap">
                   <span className="mr-1 text-xs">{expandedTrace === t._id ? "▼" : "▶"}</span>
                   {relativeTime(t.ts)}
@@ -261,15 +249,13 @@ export default function Dashboard() {
                 <td className="px-4 py-2">{t.model}</td>
                 <td className="px-4 py-2">{t.provider}</td>
                 <td className="px-4 py-2 text-right">
-                  <span className={`px-2 py-0.5 rounded text-xs font-medium ${t.status === 200 ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                    {t.status}
-                  </span>
+                  <Pill tone={t.status === 200 ? "green" : "red"}>{t.status}</Pill>
                 </td>
                 <td className="px-4 py-2 text-right text-gray-500">{t.latency_ms.toFixed(0)}ms</td>
                 <td className="px-4 py-2 text-right">{t.prompt_tokens + t.completion_tokens}</td>
               </tr>
               {expandedTrace === t._id && (
-                <tr key={`${t._id}-detail`} className="bg-gray-50">
+                <tr className="bg-gray-50">
                   <td colSpan={7} className="px-6 py-3">
                     <div className="grid grid-cols-2 gap-4 text-xs">
                       <div>
@@ -295,7 +281,7 @@ export default function Dashboard() {
                     </div>
                   </td>
                 </tr>
-              )}</>
+              )}</Fragment>
             ))}
           </tbody>
         </table>

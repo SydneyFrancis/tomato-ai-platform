@@ -2,7 +2,6 @@
 -- The gateway checks whether the team has any budget left. Exact token
 -- counting happens in ai-service after model resolution, using a proper
 -- tokenizer. Settlement adds real usage after the response.
--- Keyspace: contracts/redis-keyspace.md
 -- KEYS[1] apikey:{sha256(api_key)}
 -- ARGV[1] current epoch minute
 -- Returns {outcome, key_id, tenant_id, remaining_tokens, routing_policy, budget_policy}

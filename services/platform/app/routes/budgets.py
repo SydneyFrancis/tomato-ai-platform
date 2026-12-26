@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from ..auth import require_team
-from ..deps import get_store, get_users
+from ..deps import get_store, get_users, or_404
 from ..store import Store
 from ..user_store import UserStore
 from ..roles import ADMIN, READ, Session
@@ -11,9 +11,7 @@ router = APIRouter(prefix="/api/teams/{tenant_id}/budget", tags=["budgets"])
 
 @router.get("")
 async def get_budget(tenant_id: int, _=Depends(require_team(READ)), store: Store = Depends(get_store)):
-    team = await store.get_team(tenant_id)
-    if not team:
-        raise HTTPException(404, "Team not found")
+    team = or_404(await store.get_team(tenant_id), "Team not found")
     return {
         "tenant_id": tenant_id,
         "tok_limit": team["tok_limit"],
@@ -31,9 +29,7 @@ async def reset_budget(
     store: Store = Depends(get_store),
     users: UserStore = Depends(get_users),
 ):
-    team = await store.get_team(tenant_id)
-    if not team:
-        raise HTTPException(404, "Team not found")
+    or_404(await store.get_team(tenant_id), "Team not found")
     result = await store.reset_budget(tenant_id)
     await users.audit(session.user_id, "budget.reset", tenant_id)
     return result

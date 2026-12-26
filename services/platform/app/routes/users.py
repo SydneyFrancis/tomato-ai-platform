@@ -3,12 +3,12 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from ..auth import require_platform_admin, require_tenant
+from ..auth import check_role, require_platform_admin, require_tenant
 from ..config import Settings
-from ..deps import get_settings, get_store, get_users
+from ..deps import get_settings, get_store, get_users, or_404
 from ..store import Store
 from ..user_store import UserStore
-from ..roles import MANAGE, ROLE_PERMISSIONS, Session, User
+from ..roles import MANAGE, Session, User
 from ..redis_keys import PLATFORM
 from .auth import EMAIL_MAX_LENGTH
 
@@ -31,17 +31,14 @@ class UpdateUser(BaseModel):
 
 async def _check_roles(roles: dict[int, str], store: Store) -> None:
     for tenant_id, role in roles.items():
-        if role not in ROLE_PERMISSIONS:
-            raise HTTPException(400, f"Role must be one of: {', '.join(ROLE_PERMISSIONS)}")
+        check_role(role)
         if tenant_id != PLATFORM and not await store.get_team(tenant_id):
             raise HTTPException(400, f"Tenant {tenant_id} does not exist")
 
 
 async def _changeable(user_id: str, users: UserStore) -> User:
     """Nobody can disable, demote or make a password link for root here, not even an admin."""
-    user = await users.get(user_id)
-    if not user:
-        raise HTTPException(404, "User not found")
+    user = or_404(await users.get(user_id), "User not found")
     if user.is_root:
         raise HTTPException(403, "The root account can only be managed on the server")
     return user
@@ -54,9 +51,7 @@ async def _link_for(user_id: str, users: UserStore, settings: Settings) -> str:
     return link_url(token, settings)
 
 
-def link_url(token: str, settings: Settings | None = None) -> str:
-    if settings is None:
-        settings = Settings()
+def link_url(token: str, settings: Settings) -> str:
     return f"{settings.portal_origin}/accept#token={token}"
 
 
@@ -130,5 +125,5 @@ async def audit_log(
 ):
     """This session's tenant, or everything for the platform."""
     events = await users.read_audit(await store.tenants_in(session.tenant_id), count)
-    emails = {uid: u.email for uid in {e["user_id"] for e in events} if (u := await users.get(uid))}
-    return [{**e, "email": emails.get(e["user_id"], "")} for e in events]
+    people = await users.get_many({e["user_id"] for e in events})
+    return [{**e, "email": people[e["user_id"]].email if e["user_id"] in people else ""} for e in events]

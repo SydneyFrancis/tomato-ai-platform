@@ -2,12 +2,9 @@ import { useEffect, useState } from "react";
 import { api, PLATFORM, Role, Roles, Team, teamLabel, User } from "../api";
 import OneTimeLink from "../components/OneTimeLink";
 import RoleSelect from "../components/RoleSelect";
+import { ErrorText, FORM_CARD, Pill, TABLE_CARD, TABLE_HEAD, useAction } from "../components/ui";
 
-const STATUS_STYLE: Record<User["status"], string> = {
-  active: "bg-green-100 text-green-700",
-  invited: "bg-yellow-100 text-yellow-800",
-  disabled: "bg-gray-100 text-gray-600",
-};
+const STATUS_TONE = { active: "green", invited: "yellow", disabled: "gray" } as const;
 
 interface Draft {
   user_id?: string;
@@ -21,7 +18,7 @@ export default function Users() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [link, setLink] = useState<{ email: string; url: string } | null>(null);
-  const [err, setErr] = useState("");
+  const { err, run } = useAction();
 
   const names = Object.fromEntries(teams.map((t) => [t.tenant_id, t.name]));
   const load = async () => {
@@ -29,13 +26,10 @@ export default function Users() {
     setUsers(u);
     setTeams(t);
   };
-  const run = async (action: () => Promise<void>) => {
-    setErr("");
-    try { await action(); await load(); } catch (e: any) { setErr(e.message); }
-  };
-  useEffect(() => { run(async () => {}); }, []);
+  const change = (action: () => Promise<void>) => run(async () => { await action(); await load(); });
+  useEffect(() => { run(load); }, []);
 
-  const save = (d: Draft) => run(async () => {
+  const save = (d: Draft) => change(async () => {
     const access = { is_admin: d.is_admin, roles: d.roles };
     if (d.user_id) {
       await api.updateUser(d.user_id, access);
@@ -46,9 +40,9 @@ export default function Users() {
     setDraft(null);
   });
 
-  const createLink = (u: User) => run(async () => setLink({ email: u.email, url: (await api.newLink(u.user_id)).link }));
+  const createLink = (u: User) => change(async () => setLink({ email: u.email, url: (await api.newLink(u.user_id)).link }));
 
-  const toggle = (u: User) => run(async () => {
+  const toggle = (u: User) => change(async () => {
     if (u.status === "disabled") {
       await api.updateUser(u.user_id, { status: "active" });
       return;
@@ -69,13 +63,13 @@ export default function Users() {
         <button onClick={() => setDraft({ email: "", is_admin: false, roles: {} })}
           className="px-4 py-2 bg-tomato-600 text-white rounded-lg text-sm hover:bg-tomato-700">Invite user</button>
       </div>
-      {err && <p role="alert" className="text-red-700 mb-4">{err}</p>}
+      <ErrorText>{err}</ErrorText>
       {link && <OneTimeLink {...link} onClose={() => setLink(null)} />}
       {draft && <AccessForm key={draft.user_id ?? "new"} draft={draft} teams={teams} onSave={save} onCancel={() => setDraft(null)} />}
 
-      <div className="bg-white rounded-lg shadow-sm border overflow-x-auto">
+      <div className={TABLE_CARD}>
         <table className="w-full text-sm">
-          <thead className="bg-gray-50 text-gray-500 text-xs uppercase">
+          <thead className={TABLE_HEAD}>
             <tr>
               <th className="px-4 py-3 text-left">Email</th>
               <th className="px-4 py-3 text-left">Access</th>
@@ -91,7 +85,7 @@ export default function Users() {
                   {u.is_root ? "Root: server owner, cannot be changed" : u.is_admin ? "Admin" : Object.entries(u.roles).map(([t, r]) => `${teamLabel(Number(t), names[t])}: ${r}`).join(", ") || "None"}
                 </td>
                 <td className="px-4 py-2">
-                  <span className={`px-2 py-0.5 rounded text-xs font-medium ${STATUS_STYLE[u.status]}`}>{u.status}</span>
+                  <Pill tone={STATUS_TONE[u.status]}>{u.status}</Pill>
                 </td>
                 <td className="px-4 py-2 text-right space-x-3 whitespace-nowrap text-xs">
                   {!u.is_root && (
@@ -126,7 +120,7 @@ function AccessForm({ draft, teams, onSave, onCancel }: FormProps) {
   };
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); onSave(form); }} className="bg-white border rounded-lg p-4 mb-4 space-y-3 text-sm">
+    <form onSubmit={(e) => { e.preventDefault(); onSave(form); }} className={`${FORM_CARD} text-sm`}>
       <h3 className="font-medium">{form.user_id ? `Access for ${form.email}` : "Invite user"}</h3>
       {!form.user_id && (
         <label className="block text-gray-700">Email

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import json
 from typing import Any
+
+# Sent to the provider unchanged when the client set them.
+PASSTHROUGH_FIELDS = ("tools", "tool_choice", "temperature", "top_p", "n", "stop", "response_format")
 
 
 def parse_chat_request(body: dict[str, Any]) -> dict[str, Any]:
@@ -15,16 +17,9 @@ def parse_chat_request(body: dict[str, Any]) -> dict[str, Any]:
         "model": body.get("model", ""),
         "messages": body.get("messages", []),
         "stream": body.get("stream", False),
-        "stream_options": body.get("stream_options"),
-        "tools": body.get("tools"),
-        "tool_choice": body.get("tool_choice"),
         "max_tokens": body.get("max_tokens"),
-        "temperature": body.get("temperature"),
-        "top_p": body.get("top_p"),
-        "n": body.get("n"),
-        "stop": body.get("stop"),
-        "response_format": response_format,
         "json_schema": json_schema,
+        **{field: body.get(field) for field in PASSTHROUGH_FIELDS},
     }
 
 
@@ -45,21 +40,18 @@ def build_provider_body(
 
     max_tokens = req.get("max_tokens")
     if budget_remaining is not None and budget_remaining > 0:
-        effective_max = max_tokens if max_tokens is not None else budget_remaining
-        if budget_policy == "hard" and effective_max > budget_remaining:
+        wanted = max_tokens if max_tokens is not None else budget_remaining
+        if budget_policy == "hard" and wanted > budget_remaining:
             raise BudgetExceeded(
-                f"Requested max_tokens ({effective_max}) exceeds remaining budget ({budget_remaining}). "
+                f"Requested max_tokens ({wanted}) exceeds remaining budget ({budget_remaining}). "
                 "Set budget_policy to 'soft' for automatic capping."
             )
-        cap = budget_remaining
-        if max_tokens is not None:
-            cap = min(max_tokens, budget_remaining)
-        body["max_tokens"] = cap
+        body["max_tokens"] = min(wanted, budget_remaining)
     elif max_tokens is not None:
         body["max_tokens"] = max_tokens
 
-    for key in ("tools", "tool_choice", "temperature", "top_p", "n", "stop", "response_format"):
-        if req.get(key) is not None:
-            body[key] = req[key]
+    for field in PASSTHROUGH_FIELDS:
+        if req.get(field) is not None:
+            body[field] = req[field]
 
     return body

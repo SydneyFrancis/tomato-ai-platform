@@ -23,7 +23,7 @@ _HINDI_NAME = re.compile(
 )
 _HINDI_ADDRESS = re.compile(
     r"(?:गली|मोहल्ला|मकान|भवन|नगर|जिला|तहसील|ग्राम|पिन\s*कोड)"
-    rf"[\s:,\-]+[\u0900-\u097F\d\s,\-]{{5,60}}"
+    r"[\s:,\-]+[\u0900-\u097F\d\s,\-]{5,60}"
 )
 
 _PATTERNS = [
@@ -51,6 +51,10 @@ _OUTPUT_HARMFUL = [
 ]
 
 
+def _first_match(patterns: list[re.Pattern], text: str) -> str | None:
+    return next((p.pattern for p in patterns if p.search(text)), None)
+
+
 def redact_pii(text: str) -> str:
     for pattern in _PATTERNS:
         text = pattern.sub(PII_PLACEHOLDER, text)
@@ -68,22 +72,13 @@ def redact_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def check_output(text: str) -> str | None:
-    for pattern in _OUTPUT_HARMFUL:
-        if pattern.search(text):
-            return pattern.pattern
-    return None
+    return _first_match(_OUTPUT_HARMFUL, text)
 
 
 def check_blocked(messages: list[dict[str, Any]], extra_topics: list[str] | None = None) -> str | None:
-    patterns = list(_BLOCKED_TOPICS)
-    if extra_topics:
-        for topic in extra_topics:
-            patterns.append(re.compile(re.escape(topic), re.IGNORECASE))
+    patterns = _BLOCKED_TOPICS + [re.compile(re.escape(topic), re.IGNORECASE) for topic in extra_topics or []]
     for m in messages:
         content = m.get("content", "")
-        if not isinstance(content, str):
-            continue
-        for pattern in patterns:
-            if pattern.search(content):
-                return pattern.pattern
+        if isinstance(content, str) and (match := _first_match(patterns, content)):
+            return match
     return None

@@ -1,6 +1,5 @@
 import { ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { PLATFORM } from "./api";
 import Layout from "./components/Layout";
 import AcceptLink from "./pages/AcceptLink";
 import Dashboard from "./pages/Dashboard";
@@ -28,8 +27,7 @@ function InTenant({ children }: { children: ReactNode }) {
 }
 
 function AdminOnly({ children }: { children: ReactNode }) {
-  const { user } = useSession();
-  return user?.is_admin && user.tenant_id === PLATFORM ? <>{children}</> : <Navigate to="/teams" replace />;
+  return useSession().platformAdmin ? <>{children}</> : <Navigate to="/teams" replace />;
 }
 
 export default function App() {

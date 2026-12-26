@@ -7,11 +7,14 @@ import logging
 from typing import Any
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from .config import PLATFORM_TENANT
+from .database import lookup, tenant_session
 
 log = logging.getLogger(__name__)
 
-ACTIVE_EXPERIMENTS_QUERY = text("""
+ACTIVE_EXPERIMENT = text("""
     SELECT experiment_id, traffic_pct, variant_a, variant_b
     FROM ab_experiments
     WHERE tenant_id = :tid AND status = 'active'
@@ -19,24 +22,27 @@ ACTIVE_EXPERIMENTS_QUERY = text("""
 """)
 
 
+async def _active_experiment(db: async_sessionmaker[AsyncSession], tenant_id: int) -> Any:
+    async with tenant_session(db, tenant_id) as session:
+        return (await session.execute(ACTIVE_EXPERIMENT, {"tid": tenant_id})).first()
+
+
 async def assign_variant(
-    db_sf: async_sessionmaker[AsyncSession],
-    tenant_id: int,
-    request_id: str,
+    db: async_sessionmaker[AsyncSession], tenant_id: int, request_id: str,
 ) -> tuple[str | None, str | None, dict]:
     """Return (experiment_id, variant, overrides) for this request.
 
-    Uses a hash of request_id for deterministic, sticky assignment.
-    Returns (None, None, {}) when no active experiment exists.
+    Uses a hash of request_id: deterministic per request, not sticky per user.
+    Returns (None, None, {}) when there is no active experiment, or Postgres cannot be reached.
     """
-    if not db_sf or tenant_id <= 0:
+    if tenant_id <= PLATFORM_TENANT:
         return None, None, {}
 
-    async with db_sf() as session:
-        row = (await session.execute(
-            ACTIVE_EXPERIMENTS_QUERY, {"tid": tenant_id},
-        )).first()
-
+    try:
+        row = await lookup(_active_experiment(db, tenant_id))
+    except Exception:
+        log.exception("experiment lookup failed, continuing without one")
+        return None, None, {}
     if not row:
         return None, None, {}
 

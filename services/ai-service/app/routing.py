@@ -3,27 +3,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .config import (
-    DEFAULT_MODEL,
-    GEMINI_MODELS,
-    GROQ_MODELS,
-    OLLAMA_MODELS,
-    OPENAI_MODELS,
-    POLICY_CHEAPEST,
-    POLICY_FASTEST,
-    POLICY_QUALITY,
-    PROVIDER_GEMINI,
-    PROVIDER_GROQ,
-    PROVIDER_LLAMACPP,
-    PROVIDER_OLLAMA,
-    PROVIDER_OPENAI,
-    PROVIDER_RANK_CHEAPEST,
-    PROVIDER_RANK_FASTEST,
-    PROVIDER_RANK_QUALITY,
-)
+import redis.asyncio as aioredis
+
+from .config import DEFAULT_MODEL, MODEL_PREFIXES, POLICY_DEFAULT, POLICY_RANKS
 from .health_checker import HealthChecker
-from .providers.base import Provider
 from .providers.circuit_breaker import CircuitBreaker
+from .providers.openai_provider import OpenAIProvider
 from .providers.rate_limiter import ProviderRateLimiter
 
 log = logging.getLogger(__name__)
@@ -31,97 +16,41 @@ log = logging.getLogger(__name__)
 
 class Router:
     def __init__(
-        self,
-        providers: dict[str, Provider],
-        default: str = PROVIDER_OPENAI,
-        rate_limiter: ProviderRateLimiter | None = None,
-        health_checker: HealthChecker | None = None,
+        self, providers: dict[str, OpenAIProvider], default: str, rdb: aioredis.Redis,
+        rpm_limits: dict[str, int], health_checker: HealthChecker | None = None,
     ):
         self._providers = providers
-        self._breakers: dict[str, CircuitBreaker] = {
-            name: CircuitBreaker(name) for name in providers
-        }
         self._default = default
-        self._rate_limiter = rate_limiter
+        self._rate_limiter = ProviderRateLimiter(rdb, rpm_limits)
         self._health_checker = health_checker
+        self.breakers = {name: CircuitBreaker(rdb, name) for name in providers}
 
-    def resolve_model(self, model: str) -> str:
-        if not model or model == "auto":
-            return DEFAULT_MODEL
-        return model
+    @staticmethod
+    def resolve_model(model: str) -> str:
+        return DEFAULT_MODEL if model in ("", "auto") else model
 
     def provider_for_model(self, model: str) -> str:
         lower = model.lower()
-        if any(lower.startswith(m) for m in OPENAI_MODELS):
-            return PROVIDER_OPENAI
-        if any(lower.startswith(m) for m in GEMINI_MODELS):
-            return PROVIDER_GEMINI
-        if any(lower.startswith(m) for m in GROQ_MODELS):
-            return PROVIDER_GROQ
-        if any(lower.startswith(m) for m in OLLAMA_MODELS):
-            return PROVIDER_OLLAMA
-        return self._default
+        return next((name for name, prefixes in MODEL_PREFIXES.items() if lower.startswith(prefixes)), self._default)
 
-    def _policy_order(self, model: str, policy: str) -> list[str]:
-        if policy == POLICY_CHEAPEST:
-            return list(PROVIDER_RANK_CHEAPEST)
-        if policy == POLICY_FASTEST:
-            return list(PROVIDER_RANK_FASTEST)
-        if policy == POLICY_QUALITY:
-            return list(PROVIDER_RANK_QUALITY)
-        primary = self.provider_for_model(model)
-        return [primary] + [n for n in self._providers if n != primary]
+    def ordered_providers(self, model: str, policy: str = POLICY_DEFAULT) -> list[tuple[str, OpenAIProvider]]:
+        """Every provider to try, best first: the policy's ranking (or the model's own provider), then
+        the rest. Providers that fail their health check go last."""
+        ranked = POLICY_RANKS.get(policy) or (self.provider_for_model(model),)
+        names = [n for n in dict.fromkeys([*ranked, *self._providers]) if n in self._providers]
+        if self._health_checker:
+            names.sort(key=self._health_checker.is_healthy, reverse=True)
+        return [(name, self._providers[name]) for name in names]
 
-    async def ordered_providers(
-        self, model: str, chaos_fail: str | None = None,
-        policy: str = "default",
-    ) -> list[tuple[str, Provider]]:
-        order = self._policy_order(model, policy)
-        for name in self._providers:
-            if name not in order:
-                order.append(name)
+    async def may_call(self, name: str) -> bool:
+        """Ask right before calling a provider: this uses up its rate limit, or its one trial request."""
+        if not await self.breakers[name].allows():
+            log.warning("circuit open for %s, skipping", name)
+            return False
+        return await self._rate_limiter.acquire(name)
 
-        healthy = []
-        degraded = []
-        for name in order:
-            if chaos_fail and name == chaos_fail:
-                log.info("chaos: skipping provider %s", name)
-                continue
-            provider = self._providers.get(name)
-            if provider is None:
-                continue
-            breaker = self._breakers.get(name)
-            if breaker and not breaker.allows:
-                log.warning("circuit open for %s, skipping", name)
-                continue
-            if self._rate_limiter and not await self._rate_limiter.acquire(name):
-                continue
-            if self._health_checker and not self._health_checker.is_healthy(name):
-                log.warning("health check: %s unhealthy, deprioritising", name)
-                degraded.append((name, provider))
-                continue
-            healthy.append((name, provider))
-        result = healthy + degraded
-        if policy != "default":
-            log.info("routing policy=%s, order=%s", policy, [n for n, _ in result])
-        return result
-
-    def record_success(self, name: str) -> None:
-        if name in self._breakers:
-            self._breakers[name].record_success()
-
-    def record_failure(self, name: str) -> None:
-        if name in self._breakers:
-            self._breakers[name].record_failure()
-
-    def record_rate_limit(self, name: str) -> None:
-        if name in self._breakers:
-            self._breakers[name].record_rate_limit()
-
-    def breaker_states(self) -> list[dict[str, Any]]:
-        return [b.to_dict() for b in self._breakers.values()]
+    async def breaker_states(self) -> list[dict[str, Any]]:
+        return [await b.to_dict() for b in self.breakers.values()]
 
     def health_states(self) -> list[dict[str, Any]]:
-        if self._health_checker:
-            return self._health_checker.all_health()
-        return []
+        return self._health_checker.all_health() if self._health_checker else []

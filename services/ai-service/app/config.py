@@ -5,24 +5,35 @@ PROVIDER_GEMINI = "gemini"
 PROVIDER_GROQ = "groq"
 PROVIDER_LLAMACPP = "llamacpp"
 PROVIDER_OLLAMA = "ollama"
-OPENAI_MODELS = ("gpt-4", "gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo", "gpt-4-turbo")
-GEMINI_MODELS = ("gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-pro")
-GROQ_MODELS = ("qwen/qwen3", "allam-2", "openai/gpt-oss")
-OLLAMA_MODELS = ("qwen2", "qwen2.5", "llama3", "llama3.2", "phi3", "phi4", "tinyllama", "smollm2")
+PROVIDER_MOCK = "mock"
+
+# Prefixes of the model names each provider serves.
+MODEL_PREFIXES = {
+    PROVIDER_OPENAI: ("gpt-4", "gpt-3.5-turbo"),
+    PROVIDER_GEMINI: ("gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-pro"),
+    PROVIDER_GROQ: ("qwen/qwen3", "allam-2", "openai/gpt-oss"),
+    PROVIDER_OLLAMA: ("qwen2", "llama3", "phi3", "phi4", "tinyllama", "smollm2"),
+}
 DEFAULT_MODEL = "gpt-4o-mini"
+# What a cloud provider is asked for when it does not serve the requested model.
+FALLBACK_MODELS = {
+    PROVIDER_OPENAI: DEFAULT_MODEL,
+    PROVIDER_GEMINI: "gemini-2.0-flash",
+    PROVIDER_GROQ: "qwen/qwen3.8-27b",
+}
 
+# Under the default policy the model name picks the first provider.
 POLICY_DEFAULT = "default"
-POLICY_CHEAPEST = "cheapest"
-POLICY_FASTEST = "fastest"
-POLICY_QUALITY = "quality"
-
-PROVIDER_RANK_CHEAPEST = [PROVIDER_LLAMACPP, PROVIDER_OLLAMA, PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI]
-PROVIDER_RANK_FASTEST = [PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI, PROVIDER_OLLAMA, PROVIDER_LLAMACPP]
-PROVIDER_RANK_QUALITY = [PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_OLLAMA, PROVIDER_LLAMACPP]
+POLICY_RANKS = {
+    "cheapest": (PROVIDER_LLAMACPP, PROVIDER_OLLAMA, PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI),
+    "fastest": (PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI, PROVIDER_OLLAMA, PROVIDER_LLAMACPP),
+    "quality": (PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_OLLAMA, PROVIDER_LLAMACPP),
+}
 
 CACHE_TTL_SECONDS = 3600
 # Owns records of requests with no tenant. Same value as in platform and gateway.
 PLATFORM_TENANT = 0
+TOKENS_PER_PRICE = 1000  # prices are micro-INR per 1000 tokens
 BREAKER_FAILURE_THRESHOLD = 5
 BREAKER_RECOVERY_SECONDS = 30
 PROVIDER_RPM_WINDOW = 60
@@ -34,7 +45,6 @@ TRACE_PREVIEW_CHARS = 200
 
 
 class Settings(BaseSettings):
-    listen_port: int = 8000
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql://tomato_ai:localdev@localhost:15432/tomato"
     internal_token: str = ""
@@ -44,19 +54,18 @@ class Settings(BaseSettings):
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     test_hooks: bool = False
     cache_enabled: bool = True
-    cache_similarity_threshold: float = 0.85
+    # Applies after every meaningful word already matched exactly (see cache.py).
+    cache_similarity_threshold: float = 0.6
     guardrails_enabled: bool = True
     default_provider: str = PROVIDER_OPENAI
     mock_provider_url: str = ""
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    groq_model: str = "qwen/qwen3.8-27b"
     ollama_base_url: str = ""
     ollama_model: str = "qwen2.5:0.5b"
     openai_rpm_limit: int = 500
     gemini_rpm_limit: int = 360
     llamacpp_base_url: str = ""
-    llamacpp_model: str = "qwen2.5-llamacpp"
     groq_rpm_limit: int = 30
     llamacpp_rpm_limit: int = 30
     ollama_rpm_limit: int = 60

@@ -1,7 +1,12 @@
-"""Reference agent endpoint — refund resolution via tool-calling LLM."""
+"""Reference agent endpoint: refund resolution by a tool-calling LLM."""
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+
+from ..auth import check_team, current_session
+from ..deps import get_store, or_404
+from ..roles import ADMIN, WRITE, Session
+from ..store import Store
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
@@ -12,9 +17,14 @@ class AgentRequest(BaseModel):
 
 
 @router.post("/chat")
-async def agent_chat(body: AgentRequest, request: Request):
-    agent = getattr(request.app.state, "agent", None)
+async def agent_chat(
+    body: AgentRequest, request: Request,
+    session: Session = Depends(current_session), store: Store = Depends(get_store),
+):
+    """Members can ask. Only someone who may refund in the portal can have the agent do it."""
+    check_team(session, WRITE, body.tenant_id)
+    or_404(await store.get_team(body.tenant_id), "Team not found")
+    agent = request.app.state.agent
     if agent is None:
-        raise HTTPException(503, "Agent not configured — set TOMATO_AGENT_API_KEY")
-    result = await agent.chat(body.message, body.tenant_id)
-    return result
+        raise HTTPException(503, "Agent not configured: set TOMATO_AGENT_API_KEY")
+    return await agent.chat(body.message, body.tenant_id, may_refund=session.can(ADMIN, body.tenant_id))

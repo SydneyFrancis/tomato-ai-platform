@@ -11,7 +11,7 @@ import (
 const (
 	defaultListenAddr            = ":8080"
 	defaultRedisURL              = "redis://redis:6379/0"
-	defaultAIServiceURL          = "http://ai-service:8081"
+	defaultAIServiceURL          = "http://ai-service:8000"
 	defaultPlatformServiceURL    = "http://platform:8001"
 	defaultMaxBodyBytes          = 32 << 20
 	defaultUpstreamHeaderTimeout = 120 * time.Second
@@ -39,8 +39,8 @@ type Config struct {
 func Load() (Config, error) {
 	var err error
 	cfg := Config{
-		ListenAddr:   ListenAddr(),
-		RedisURL:     str("REDIS_URL", defaultRedisURL),
+		ListenAddr:         ListenAddr(),
+		RedisURL:           str("REDIS_URL", defaultRedisURL),
 		AIServiceURL:       str("AI_SERVICE_URL", defaultAIServiceURL),
 		PlatformServiceURL: str("PLATFORM_SERVICE_URL", defaultPlatformServiceURL),
 		LogLevel:           str("LOG_LEVEL", defaultLogLevel),

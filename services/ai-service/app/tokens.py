@@ -7,32 +7,27 @@ the team's remaining token budget and cap max_tokens precisely.
 
 from __future__ import annotations
 
-import logging
-
 import tiktoken
 
-log = logging.getLogger(__name__)
-
-_DEFAULT_ENCODING = "cl100k_base"
-
-_cache: dict[str, tiktoken.Encoding] = {}
+DEFAULT_ENCODING = "cl100k_base"
+# Loaded once, at startup. The Dockerfile stores the files in the image, so no request waits for a download.
+ENCODINGS = {name: tiktoken.get_encoding(name) for name in (DEFAULT_ENCODING, "o200k_base")}
 
 
-def _enc(model: str) -> tiktoken.Encoding:
-    if model not in _cache:
-        try:
-            _cache[model] = tiktoken.encoding_for_model(model)
-        except KeyError:
-            _cache[model] = tiktoken.get_encoding(_DEFAULT_ENCODING)
-    return _cache[model]
+def _encoding_of(model: str) -> tiktoken.Encoding:
+    try:
+        name = tiktoken.encoding_name_for_model(model)
+    except KeyError:
+        name = DEFAULT_ENCODING
+    return ENCODINGS.get(name, ENCODINGS[DEFAULT_ENCODING])
 
 
 def count_messages(messages: list[dict], model: str) -> int:
-    enc = _enc(model)
+    enc = _encoding_of(model)
     total = 0
     for msg in messages:
         total += 4
-        for key, val in msg.items():
+        for val in msg.values():
             if isinstance(val, str):
                 total += len(enc.encode(val))
             elif isinstance(val, list):

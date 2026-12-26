@@ -1,7 +1,7 @@
-import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { api, PLATFORM, teamLabel } from "../api";
+import { api, teamLabel } from "../api";
 import { useSession } from "../session";
+import { useAction } from "./ui";
 
 const links = [
   { to: "/", label: "Dashboard", needs: "team" },
@@ -14,16 +14,11 @@ const links = [
 ];
 
 export default function Layout() {
-  const { user, can, setUser, notice } = useSession();
+  const { user, can, setUser, notice, platformAdmin } = useSession();
   const navigate = useNavigate();
-  const [err, setErr] = useState("");
-  const platformAdmin = !!user?.is_admin && user.tenant_id === PLATFORM;
+  const { err, run } = useAction();
   const visible = links.filter((l) => !l.needs || (l.needs === "team" ? can("read") : platformAdmin));
 
-  const run = async (action: () => Promise<void>) => {
-    setErr("");
-    try { await action(); } catch (e: any) { setErr(e.message); }
-  };
   // Go home first, so the next person to sign in does not land on this person's page.
   const signOut = () => run(async () => { await api.logout(); navigate("/", { replace: true }); setUser(null); });
   const switchTenant = (tenantId: number) => run(async () => { setUser(await api.switchTenant(tenantId)); navigate("/"); });

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TypeVar
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from .config import Settings
 from .store import Store
 from .user_store import UserStore
 from .refund_agent import RefundAgent
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -27,22 +30,14 @@ class Services:
     refund_agent: RefundAgent
 
     @classmethod
-    def create(
-        cls,
-        settings: Settings,
-        session_factory,
-        rdb,
-    ) -> Services:
+    def create(cls, settings: Settings, session_factory, rdb) -> Services:
+        store = Store(session_factory, rdb)
         return cls(
             settings=settings,
-            store=Store(session_factory, rdb),
+            store=store,
             users=UserStore(session_factory, rdb),
-            refund_agent=RefundAgent(rdb),
+            refund_agent=RefundAgent(rdb, store),
         )
-
-
-def get_services(request: Request) -> Services:
-    return request.app.state.services
 
 
 def get_store(request: Request) -> Store:
@@ -59,3 +54,10 @@ def get_settings(request: Request) -> Settings:
 
 def get_refund_agent(request: Request) -> RefundAgent:
     return request.app.state.services.refund_agent
+
+
+def or_404(found: T | None, detail: str) -> T:
+    """What was looked up, or a 404 when there is nothing."""
+    if not found:
+        raise HTTPException(404, detail)
+    return found

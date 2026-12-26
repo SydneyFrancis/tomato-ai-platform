@@ -135,6 +135,8 @@ export interface EvalRun {
   status: string;
   created_at: number;
   results?: EvalResult[];
+  /** Why a run failed. */
+  error?: string;
 }
 
 export interface EvalResult {
@@ -180,19 +182,15 @@ export interface LatencyStats {
   p99: number;
 }
 
-export interface TeamAnalytics {
-  requests: number;
-  errors: number;
-  error_rate: number;
-  tokens: number;
-  latency: LatencyStats;
-}
-
 export interface ProviderAnalytics {
   requests: number;
   errors: number;
   error_rate: number;
   latency: LatencyStats;
+}
+
+export interface TeamAnalytics extends ProviderAnalytics {
+  tokens: number;
 }
 
 export interface TimelineBucket {
@@ -242,6 +240,11 @@ export interface Budget {
 
 export function formatINR(micro: number): string {
   return "\u20B9" + (micro / 1_000_000).toFixed(2);
+}
+
+export interface Message {
+  role: "user" | "assistant" | "system";
+  content: string;
 }
 
 export const api = {
@@ -298,13 +301,8 @@ export const api = {
   listPromptVersions: (id: string) => request<PromptVersion[]>(`/api/prompts/${id}/versions`),
   promotePrompt: (id: string, version: number) =>
     request<Prompt>(`/api/prompts/${id}/promote`, { method: "POST", body: JSON.stringify({ version }) }),
-  renderPrompt: (id: string, variables: Record<string, string>, version?: number) =>
-    request<{ prompt_id: string; rendered: string }>(`/api/prompts/${id}/render`, {
-      method: "POST", body: JSON.stringify({ variables, version }),
-    }),
 
   listDatasets: () => request<Dataset[]>("/api/datasets"),
-  getDataset: (id: string) => request<Dataset>(`/api/datasets/${id}`),
   createDataset: (data: { dataset_id: string; name: string; prompt_id: string; cases: any[] }) =>
     request<Dataset>("/api/datasets", { method: "POST", body: JSON.stringify(data) }),
 
@@ -314,12 +312,12 @@ export const api = {
     request<EvalRun>("/api/eval-runs", { method: "POST", body: JSON.stringify(data) }),
   evalRunSummary: (id: string) => request<{ run_id: string; status: string; summary: EvalSummaryRow[] }>(`/api/eval-runs/${id}/summary`),
 
+  complete: (model: string, messages: Message[]) =>
+    request<{ choices?: { message?: { content?: string } }[] }>("/api/playground/completions", {
+      method: "POST", body: JSON.stringify({ model, messages }),
+    }),
+
   dashboardStats: () => request<DashboardStats>("/api/dashboard/stats"),
-  traces: (count = 50, tenantId?: number) => {
-    const params = new URLSearchParams({ count: String(count) });
-    if (tenantId !== undefined) params.set("tenant_id", String(tenantId));
-    return request<TraceEvent[]>(`/api/dashboard/traces?${params}`);
-  },
-  analytics: (window = 3600) =>
-    request<DashboardAnalytics>(`/api/dashboard/analytics?window=${window}`),
+  traces: (count: number) => request<TraceEvent[]>(`/api/dashboard/traces?count=${count}`),
+  analytics: (window: number) => request<DashboardAnalytics>(`/api/dashboard/analytics?window=${window}`),
 };

@@ -1,29 +1,28 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
-import uvicorn
-from fastapi import FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text as sa_text
 
-import asyncio
-
-from . import otel_exporter
+from . import otel_exporter, trace
 from .cache import SemanticCache
-from .completions import handle_completions
-from . import trace as trace_mod
-from .config import PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_LLAMACPP, PROVIDER_OLLAMA, PROVIDER_OPENAI, Settings
+from .completions import CompletionService
+from .config import (
+    FALLBACK_MODELS, MODEL_PREFIXES, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_LLAMACPP, PROVIDER_MOCK,
+    PROVIDER_OLLAMA, PROVIDER_OPENAI, Settings,
+)
+from .database import create_engine, create_session_factory, tenant_session
 from .health_checker import HealthChecker
-from .database import create_engine, create_session_factory
-from .providers.gemini_provider import GeminiProvider
-from .providers.mock_provider import MockProvider
-from .providers.ollama_provider import OllamaProvider
 from .providers.openai_provider import OpenAIProvider
-from .providers.rate_limiter import ProviderRateLimiter
 from .routing import Router
+
+DEFAULT_MOCK_URL = "http://mock-provider:9000"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("ai-service")
@@ -31,39 +30,35 @@ log = logging.getLogger("ai-service")
 settings = Settings()
 
 
+def _build_providers() -> dict[str, OpenAIProvider]:
+    providers: dict[str, OpenAIProvider] = {}
+    for name, url, api_key in (
+        (PROVIDER_OPENAI, settings.openai_base_url, settings.openai_api_key),
+        (PROVIDER_GEMINI, settings.gemini_base_url, settings.gemini_api_key),
+        (PROVIDER_GROQ, settings.groq_base_url, settings.groq_api_key),
+    ):
+        if api_key:
+            providers[name] = OpenAIProvider(url, api_key, MODEL_PREFIXES[name], FALLBACK_MODELS[name])
+    if settings.llamacpp_base_url:
+        providers[PROVIDER_LLAMACPP] = OpenAIProvider(settings.llamacpp_base_url, PROVIDER_LLAMACPP)
+    if settings.ollama_base_url:
+        providers[PROVIDER_OLLAMA] = OpenAIProvider(
+            settings.ollama_base_url, PROVIDER_OLLAMA, MODEL_PREFIXES[PROVIDER_OLLAMA], settings.ollama_model,
+        )
+    if settings.mock_provider_url or not providers:
+        mock_url = (settings.mock_provider_url or DEFAULT_MOCK_URL).rstrip("/")
+        providers[PROVIDER_MOCK] = OpenAIProvider(f"{mock_url}/v1", PROVIDER_MOCK)
+    log.info("providers configured: %s", ", ".join(providers))
+    return providers
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     rdb = aioredis.from_url(settings.redis_url, decode_responses=True, max_connections=200)
-    log.info("connected to redis")
-
     db_engine = create_engine(settings.database_url)
-    db_sf = create_session_factory(db_engine)
-    log.info("connected to postgres (tomato_ai, read/write/delete)")
+    db = create_session_factory(db_engine)
 
-    providers = {}
-    if settings.openai_api_key:
-        providers[PROVIDER_OPENAI] = OpenAIProvider(settings.openai_api_key, settings.openai_base_url)
-        log.info("openai provider configured")
-    if settings.gemini_api_key:
-        providers[PROVIDER_GEMINI] = GeminiProvider(settings.gemini_api_key, settings.gemini_base_url)
-        log.info("gemini provider configured")
-    if settings.groq_api_key:
-        providers[PROVIDER_GROQ] = OpenAIProvider(settings.groq_api_key, settings.groq_base_url)
-        log.info("groq provider configured")
-    if settings.llamacpp_base_url:
-        providers[PROVIDER_LLAMACPP] = OpenAIProvider("llamacpp", settings.llamacpp_base_url)
-        log.info("llamacpp provider configured at %s", settings.llamacpp_base_url)
-    if settings.ollama_base_url:
-        providers[PROVIDER_OLLAMA] = OllamaProvider(settings.ollama_base_url, settings.ollama_model)
-        log.info("ollama provider configured at %s (model=%s)", settings.ollama_base_url, settings.ollama_model)
-    if settings.mock_provider_url:
-        providers["mock"] = MockProvider(settings.mock_provider_url)
-        log.info("mock provider configured at %s", settings.mock_provider_url)
-
-    if not providers:
-        log.warning("no providers configured, using mock only")
-        providers["mock"] = MockProvider("http://mock-provider:9000")
-
+    providers = _build_providers()
     rpm_limits = {
         PROVIDER_OPENAI: settings.openai_rpm_limit,
         PROVIDER_GEMINI: settings.gemini_rpm_limit,
@@ -71,49 +66,38 @@ async def lifespan(app: FastAPI):
         PROVIDER_LLAMACPP: settings.llamacpp_rpm_limit,
         PROVIDER_OLLAMA: settings.ollama_rpm_limit,
     }
-    rate_limiter = ProviderRateLimiter(rdb, rpm_limits)
-
     health_checker = None
     if settings.health_check_enabled:
-        health_checker = HealthChecker(providers, interval=settings.health_check_interval_seconds)
-
+        health_checker = HealthChecker(providers, settings.health_check_interval_seconds)
+        health_checker.start()
     default = settings.default_provider if settings.default_provider in providers else next(iter(providers))
-    router = Router(providers, default, rate_limiter=rate_limiter, health_checker=health_checker)
+    router = Router(providers, default, rdb, rpm_limits, health_checker)
 
     cache = None
     if settings.cache_enabled:
-        cache = SemanticCache(
-            db_sf,
-            threshold=settings.cache_similarity_threshold,
-        )
+        cache = SemanticCache(db, rdb, settings.cache_similarity_threshold)
         log.info("semantic cache enabled (threshold=%.2f, pgvector)", settings.cache_similarity_threshold)
-
     if settings.otel_enabled:
         otel_exporter.init(settings.otel_endpoint)
 
-    if health_checker:
-        health_checker.start()
-
     rdb_consumer = aioredis.from_url(settings.redis_url, decode_responses=False, max_connections=10)
-    consumer_task = asyncio.create_task(trace_mod.run_consumer(rdb_consumer, db_sf))
+    consumer_task = asyncio.create_task(trace.run_consumer(rdb_consumer, db))
 
-    app.state.redis = rdb
     app.state.router = router
     app.state.cache = cache
-    app.state.db = db_sf
+    app.state.db = db
+    app.state.completions = CompletionService(router, cache, rdb, db, settings.guardrails_enabled)
 
     yield
 
     consumer_task.cancel()
-    try:
+    with contextlib.suppress(asyncio.CancelledError):
         await consumer_task
-    except asyncio.CancelledError:
-        pass
     await rdb_consumer.aclose()
     if health_checker:
         await health_checker.stop()
-    for p in router._providers.values():
-        await p.close()
+    for provider in providers.values():
+        await provider.close()
     await db_engine.dispose()
     await rdb.aclose()
 
@@ -121,26 +105,25 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Tomato AI Service", lifespan=lifespan, docs_url="/docs" if settings.test_hooks else None)
 
 
-async def _check_internal_token(request: Request):
-    if settings.internal_token:
-        token = request.headers.get("X-Tomato-Internal-Token", "")
-        if token != settings.internal_token:
-            return JSONResponse(
-                {"error": {"message": "Invalid internal token", "type": "auth", "code": "unauthorized"}},
-                status_code=401,
-            )
-    return None
+class Unauthorized(Exception):
+    pass
 
 
-@app.post("/v1/chat/completions")
-async def chat_completions(request: Request):
-    denied = await _check_internal_token(request)
-    if denied:
-        return denied
-    return await handle_completions(
-        request, request.app.state.router, request.app.state.cache,
-        request.app.state.redis, request.app.state.db, settings.guardrails_enabled,
+@app.exception_handler(Unauthorized)
+async def _unauthorized(_request: Request, _exc: Unauthorized) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"message": "Invalid internal token", "type": "auth", "code": "unauthorized"}}, status_code=401,
     )
+
+
+async def require_internal_token(request: Request) -> None:
+    if settings.internal_token and request.headers.get("X-Tomato-Internal-Token") != settings.internal_token:
+        raise Unauthorized
+
+
+@app.post("/v1/chat/completions", dependencies=[Depends(require_internal_token)])
+async def chat_completions(request: Request):
+    return await request.app.state.completions.handle(request)
 
 
 @app.get("/health")
@@ -148,94 +131,56 @@ async def health():
     return {"status": "ok", "service": "ai-service"}
 
 
-@app.get("/health/providers")
+@app.get("/health/providers", dependencies=[Depends(require_internal_token)])
 async def provider_health(request: Request):
-    denied = await _check_internal_token(request)
-    if denied:
-        return denied
     router = request.app.state.router
     return {
         "providers": router.health_states(),
-        "breakers": router.breaker_states(),
+        "breakers": await router.breaker_states(),
     }
 
 
-@app.get("/cache/metrics")
+@app.get("/cache/metrics", dependencies=[Depends(require_internal_token)])
 async def cache_metrics(request: Request):
-    denied = await _check_internal_token(request)
-    if denied:
-        return denied
     cache = request.app.state.cache
     if cache is None:
         return {"enabled": False}
-    metrics = await cache.get_metrics()
-    metrics["enabled"] = True
-    metrics["threshold"] = settings.cache_similarity_threshold
-    return metrics
+    return {**await cache.get_metrics(), "enabled": True, "threshold": settings.cache_similarity_threshold}
 
 
-@app.get("/traces")
+@app.get("/traces", dependencies=[Depends(require_internal_token)])
 async def list_traces(
     request: Request,
     tenant_id: int = Query(0),
     limit: int = Query(50, ge=1, le=200),
     trace_id: str | None = Query(None),
 ):
-    denied = await _check_internal_token(request)
-    if denied:
-        return denied
-    db = request.app.state.db
-    async with db() as session:
-        await session.execute(
-            sa_text("SELECT set_config('app.tenant_id', :tid, true)"),
-            {"tid": str(tenant_id)},
-        )
-        where = "WHERE 1=1"
-        params: dict = {"lim": limit}
-        if trace_id:
-            where += " AND trace_id = :trc"
-            params["trc"] = trace_id
+    async with tenant_session(request.app.state.db, tenant_id) as session:
         rows = await session.execute(
             sa_text(
                 "SELECT request_id, trace_id, tenant_id, source, provider, model, status, "
                 "latency_ms, prompt_tokens, completion_tokens, created_at "
-                f"FROM request_traces {where} ORDER BY created_at DESC LIMIT :lim"
+                f"FROM request_traces {'WHERE trace_id = :trc ' if trace_id else ''}ORDER BY created_at DESC LIMIT :lim"
             ),
-            params,
+            {"lim": limit, **({"trc": trace_id} if trace_id else {})},
         )
-        return {
-            "traces": [dict(r._mapping) for r in rows],
-            "count": rows.rowcount,
-        }
+        traces = [dict(r._mapping) for r in rows]
+    return {"traces": traces, "count": len(traces)}
 
 
-@app.delete("/traces")
+@app.delete("/traces", dependencies=[Depends(require_internal_token)])
 async def delete_old_traces(
     request: Request,
     tenant_id: int = Query(...),
     older_than_hours: int = Query(24),
 ):
-    denied = await _check_internal_token(request)
-    if denied:
-        return denied
-    db = request.app.state.db
-    async with db() as session:
-        await session.execute(
-            sa_text("SELECT set_config('app.tenant_id', :tid, true)"),
-            {"tid": str(tenant_id)},
-        )
+    async with tenant_session(request.app.state.db, tenant_id) as session:
         result = await session.execute(
             sa_text(
                 "DELETE FROM request_traces "
-                "WHERE tenant_id = :tid AND created_at < now() - make_interval(hours => :hours) "
-                "RETURNING request_id"
+                "WHERE tenant_id = :tid AND created_at < now() - make_interval(hours => :hours)"
             ),
             {"tid": tenant_id, "hours": older_than_hours},
         )
-        deleted = [r[0] for r in result]
         await session.commit()
-        return {"deleted_count": len(deleted), "tenant_id": tenant_id}
-
-
-if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=settings.listen_port)
+    return {"deleted_count": result.rowcount, "tenant_id": tenant_id}

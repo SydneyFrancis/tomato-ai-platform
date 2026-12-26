@@ -43,7 +43,7 @@ async def main(email: str, root: bool) -> None:
         token = await create_admin(UserStore(session_factory, rdb), email, root)
     if not token:
         sys.exit("There is already a root account, and it cannot be transferred.")
-    print(f"Open this link within 72 hours to set the password:\n{link_url(token)}")
+    print(f"Open this link within 72 hours to set the password:\n{link_url(token, settings)}")
 
 
 if __name__ == "__main__":

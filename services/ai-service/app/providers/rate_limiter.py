@@ -1,13 +1,13 @@
 """Per-provider sliding-window rate limiter backed by Redis.
 
-Tracks requests-per-minute to each upstream provider (OpenAI, Gemini)
-so the platform avoids hitting the provider's own RPM limit. When the
-window is exhausted, the provider is skipped and the next candidate
-is tried — no waiting, no wasted quota.
+Tracks requests-per-minute to each upstream provider so the platform
+avoids hitting the provider's own RPM limit. When the window is full,
+the provider is skipped and the next candidate is tried.
 """
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 
 import redis.asyncio as aioredis
@@ -31,19 +31,16 @@ class ProviderRateLimiter:
 
         key = KEY_PREFIX + provider
         now = time.time()
-        window_start = now - PROVIDER_RPM_WINDOW
+        entry = f"{now}:{secrets.token_hex(4)}"  # two requests can have the same time
 
         pipe = self._rdb.pipeline(transaction=True)
-        pipe.zremrangebyscore(key, 0, window_start)
+        pipe.zremrangebyscore(key, 0, now - PROVIDER_RPM_WINDOW)
         pipe.zcard(key)
-        pipe.zadd(key, {str(now): now})
+        pipe.zadd(key, {entry: now})
         pipe.expire(key, PROVIDER_RPM_WINDOW + 1)
-        results = await pipe.execute()
-        count = results[1]
-
+        _, count, *_ = await pipe.execute()
         if count >= limit:
-            await self._rdb.zrem(key, str(now))
+            await self._rdb.zrem(key, entry)
             log.warning("provider %s at RPM limit (%d/%d), skipping", provider, count, limit)
             return False
         return True
-

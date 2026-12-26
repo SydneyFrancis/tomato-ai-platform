@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..auth import require_team
-from ..deps import get_store
-from ..roles import MANAGE, READ, Session
+from ..deps import get_store, or_404
+from ..roles import MANAGE, READ
 from ..store import Store
 
 router = APIRouter(prefix="/api/teams/{tenant_id}/experiments", tags=["experiments"])
@@ -43,9 +43,7 @@ async def create_experiment(
     store: Store = Depends(get_store),
 ):
     eid = str(uuid.uuid4())[:8]
-    return await store.create_experiment(
-        tenant_id, eid, body.name, body.traffic_pct, body.variant_a, body.variant_b,
-    )
+    return await store.create_experiment(tenant_id, eid, **body.model_dump())
 
 
 @router.get("/{experiment_id}")
@@ -55,10 +53,7 @@ async def get_experiment(
     _=Depends(require_team(READ)),
     store: Store = Depends(get_store),
 ):
-    exp = await store.get_experiment(tenant_id, experiment_id)
-    if not exp:
-        raise HTTPException(404, "Experiment not found")
-    return exp
+    return or_404(await store.get_experiment(tenant_id, experiment_id), "Experiment not found")
 
 
 @router.patch("/{experiment_id}")
@@ -72,10 +67,7 @@ async def update_experiment(
     updates = body.model_dump(exclude_none=True)
     if not updates:
         raise HTTPException(400, "No fields to update")
-    exp = await store.update_experiment(tenant_id, experiment_id, **updates)
-    if not exp:
-        raise HTTPException(404, "Experiment not found")
-    return exp
+    return or_404(await store.update_experiment(tenant_id, experiment_id, **updates), "Experiment not found")
 
 
 @router.get("/{experiment_id}/metrics")
@@ -85,8 +77,6 @@ async def experiment_metrics(
     _=Depends(require_team(READ)),
     store: Store = Depends(get_store),
 ):
-    exp = await store.get_experiment(tenant_id, experiment_id)
-    if not exp:
-        raise HTTPException(404, "Experiment not found")
+    exp = or_404(await store.get_experiment(tenant_id, experiment_id), "Experiment not found")
     metrics = await store.experiment_metrics(tenant_id, experiment_id)
     return {"experiment": exp, "metrics": metrics}

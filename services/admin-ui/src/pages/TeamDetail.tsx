@@ -3,7 +3,21 @@ import { useParams } from "react-router-dom";
 import { api, formatINR, Team, ApiKey, Budget, teamLabel } from "../api";
 import Members from "../components/Members";
 import StatCard from "../components/StatCard";
+import { capitalize, ErrorText, Pill, PRIMARY_BUTTON, TABLE_CARD, TABLE_HEAD, useAction } from "../components/ui";
 import { useSession } from "../session";
+
+const NEW_KEY_RPM = 60;
+/** Policy name and what it does. */
+const ROUTING_POLICIES = {
+  default: "Routes based on model name (default)",
+  cheapest: "Prefers lowest-cost providers (self-hosted first)",
+  fastest: "Prefers lowest-latency providers (Groq first)",
+  quality: "Prefers highest-quality providers (OpenAI first)",
+};
+const BUDGET_POLICIES = {
+  soft: "Caps max_tokens to remaining budget (responses may be shorter near budget limit)",
+  hard: "Rejects requests when max_tokens exceeds remaining budget (prevents truncated answers)",
+};
 
 export default function TeamDetail() {
   const tenantId = Number(useParams<{ tenantId: string }>().tenantId);
@@ -14,51 +28,34 @@ export default function TeamDetail() {
   const [budget, setBudget] = useState<Budget | null>(null);
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [newKey, setNewKey] = useState<ApiKey | null>(null);
-  const [err, setErr] = useState("");
+  const { err, run } = useAction();
 
   const load = async () => {
-    try {
-      const [t, b, k] = await Promise.all([api.getTeam(tenantId), api.getBudget(tenantId), api.listKeys(tenantId)]);
-      setTeam(t); setBudget(b); setKeys(k);
-    } catch (e: any) { setErr(e.message); }
+    const [t, b, k] = await Promise.all([api.getTeam(tenantId), api.getBudget(tenantId), api.listKeys(tenantId)]);
+    setTeam(t); setBudget(b); setKeys(k);
   };
-  useEffect(() => { load(); }, [tenantId]);
+  useEffect(() => { run(load); }, [tenantId]);
 
-  const issueKey = async () => {
-    setErr("");
-    try {
-      const k = await api.issueKey(tenantId, 60);
-      setNewKey(k);
-      load();
-    } catch (e: any) { setErr(e.message); }
-  };
-
-  const change = async (action: () => Promise<unknown>) => {
-    setErr("");
-    try { await action(); await load(); } catch (e: any) { setErr(e.message); }
-  };
+  const change = (action: () => Promise<unknown>) => run(async () => { await action(); await load(); });
+  const issueKey = () => change(async () => setNewKey(await api.issueKey(tenantId, NEW_KEY_RPM)));
   const revokeKey = (keyId: string) => change(() => api.revokeKey(tenantId, keyId));
   const resetBudget = () => change(() => api.resetBudget(tenantId));
-  const toggleStatus = () =>
-    change(() => api.updateTeam(tenantId, { status: team?.status === "active" ? "disabled" : "active" }));
-  const updateRoutingPolicy = (policy: string) => change(() => api.updateTeam(tenantId, { routing_policy: policy }));
-  const updateBudgetPolicy = (policy: string) => change(() => api.updateTeam(tenantId, { budget_policy: policy }));
+  const update = (data: Partial<Team>) => change(() => api.updateTeam(tenantId, data));
+  const active = team?.status === "active";
 
-  if (!team || !budget) return err ? <p role="alert" className="text-red-700">{err}</p> : <p className="text-gray-400">Loading...</p>;
+  if (!team || !budget) return err ? <ErrorText>{err}</ErrorText> : <p className="text-gray-400">Loading...</p>;
 
   const pct = budget.tok_limit > 0 ? Math.min(100, (budget.tok_used / budget.tok_limit) * 100) : 0;
 
   return (
     <div>
-      {err && <p role="alert" className="text-red-700 mb-4">{err}</p>}
+      <ErrorText>{err}</ErrorText>
       <div className="flex items-center gap-3 mb-4">
         <h2 className="text-xl font-semibold">{teamLabel(tenantId, team.name)}</h2>
-        <span className={`px-2 py-0.5 rounded text-xs font-medium ${team.status === "active" ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>
-          {team.status}
-        </span>
+        <Pill tone={active ? "green" : "gray"}>{team.status}</Pill>
         {canDelete && (
-          <button onClick={toggleStatus} className="ml-auto px-3 py-1 border rounded text-sm hover:bg-gray-100">
-            {team.status === "active" ? "Disable" : "Enable"}
+          <button onClick={() => update({ status: active ? "disabled" : "active" })} className="ml-auto px-3 py-1 border rounded text-sm hover:bg-gray-100">
+            {active ? "Disable" : "Enable"}
           </button>
         )}
       </div>
@@ -76,47 +73,10 @@ export default function TeamDetail() {
         </div>
       </div>
 
-      <div className="bg-white rounded-lg shadow-sm border p-5 mb-6">
-        <h3 className="text-sm font-medium text-gray-700 mb-3">Routing policy</h3>
-        <div className="flex gap-2">
-          {["default", "cheapest", "fastest", "quality"].map((p) => (
-            <button key={p} disabled={!canWrite} onClick={() => updateRoutingPolicy(p)}
-              className={`px-4 py-2 rounded-lg text-sm font-medium border transition-colors disabled:cursor-not-allowed ${
-                team.routing_policy === p
-                  ? "bg-tomato-500 text-white border-tomato-500"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}>
-              {p.charAt(0).toUpperCase() + p.slice(1)}
-            </button>
-          ))}
-        </div>
-        <p className="text-xs text-gray-400 mt-2">
-          {team.routing_policy === "cheapest" && "Prefers lowest-cost providers (Gemini first)"}
-          {team.routing_policy === "fastest" && "Prefers lowest-latency providers (Gemini Flash first)"}
-          {team.routing_policy === "quality" && "Prefers highest-quality providers (OpenAI first)"}
-          {(team.routing_policy === "default" || !team.routing_policy) && "Routes based on model name (default)"}
-        </p>
-      </div>
-
-      <div className="bg-white rounded-lg shadow-sm border p-5 mb-6">
-        <h3 className="text-sm font-medium text-gray-700 mb-3">Budget policy</h3>
-        <div className="flex gap-2">
-          {["soft", "hard"].map((p) => (
-            <button key={p} disabled={!canWrite} onClick={() => updateBudgetPolicy(p)}
-              className={`px-4 py-2 rounded-lg text-sm font-medium border transition-colors disabled:cursor-not-allowed ${
-                team.budget_policy === p
-                  ? "bg-tomato-500 text-white border-tomato-500"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}>
-              {p.charAt(0).toUpperCase() + p.slice(1)}
-            </button>
-          ))}
-        </div>
-        <p className="text-xs text-gray-400 mt-2">
-          {team.budget_policy === "hard" && "Rejects requests when max_tokens exceeds remaining budget (prevents truncated answers)"}
-          {(team.budget_policy === "soft" || !team.budget_policy) && "Caps max_tokens to remaining budget (responses may be shorter near budget limit)"}
-        </p>
-      </div>
+      <PolicyCard title="Routing policy" options={ROUTING_POLICIES} selected={team.routing_policy || "default"} disabled={!canWrite}
+        onSelect={(routing_policy) => update({ routing_policy })} />
+      <PolicyCard title="Budget policy" options={BUDGET_POLICIES} selected={team.budget_policy || "soft"} disabled={!canWrite}
+        onSelect={(budget_policy) => update({ budget_policy })} />
 
       {user?.is_admin && (
         <button onClick={resetBudget} className="px-3 py-1 mb-3 border rounded text-sm hover:bg-gray-100">Reset budget</button>
@@ -124,7 +84,7 @@ export default function TeamDetail() {
 
       <h3 className="text-lg font-medium mb-3 mt-6">API keys</h3>
       {canWrite && (
-        <button onClick={issueKey} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600 mb-3">Issue new key</button>
+        <button onClick={issueKey} className={`${PRIMARY_BUTTON} mb-3`}>Issue new key</button>
       )}
 
       {newKey && (
@@ -134,9 +94,9 @@ export default function TeamDetail() {
         </div>
       )}
 
-      <div className="bg-white rounded-lg shadow-sm border overflow-x-auto">
+      <div className={TABLE_CARD}>
         <table className="w-full text-sm">
-          <thead className="bg-gray-50 text-gray-500 text-xs uppercase">
+          <thead className={TABLE_HEAD}>
             <tr>
               <th className="px-4 py-3 text-left">Key ID</th>
               <th className="px-4 py-3 text-right">RPM</th>
@@ -152,9 +112,7 @@ export default function TeamDetail() {
                 <td className="px-4 py-2 text-right">{k.rpm || "unlimited"}</td>
                 <td className="px-4 py-2">{k.created_by || "-"}</td>
                 <td className="px-4 py-2">
-                  <span className={`px-2 py-0.5 rounded text-xs font-medium ${k.status === "active" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                    {k.status}
-                  </span>
+                  <Pill tone={k.status === "active" ? "green" : "red"}>{k.status}</Pill>
                 </td>
                 <td className="px-4 py-2 text-right">
                   {canDelete && k.status === "active" && (
@@ -168,6 +126,33 @@ export default function TeamDetail() {
       </div>
 
       <Members tenantId={tenantId} />
+    </div>
+  );
+}
+
+interface PolicyCardProps {
+  title: string;
+  options: Record<string, string>;
+  selected: string;
+  disabled: boolean;
+  onSelect: (policy: string) => void;
+}
+
+function PolicyCard({ title, options, selected, disabled, onSelect }: PolicyCardProps) {
+  return (
+    <div className="bg-white rounded-lg shadow-sm border p-5 mb-6">
+      <h3 className="text-sm font-medium text-gray-700 mb-3">{title}</h3>
+      <div className="flex gap-2">
+        {Object.keys(options).map((p) => (
+          <button key={p} disabled={disabled} onClick={() => onSelect(p)}
+            className={`px-4 py-2 rounded-lg text-sm font-medium border transition-colors disabled:cursor-not-allowed ${
+              selected === p ? "bg-tomato-500 text-white border-tomato-500" : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+            }`}>
+            {capitalize(p)}
+          </button>
+        ))}
+      </div>
+      <p className="text-xs text-gray-400 mt-2">{options[selected]}</p>
     </div>
   );
 }

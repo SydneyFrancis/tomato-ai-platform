@@ -3,8 +3,10 @@
 -- ARGV[1] model that answered
 -- ARGV[2] prompt tokens
 -- ARGV[3] completion tokens
--- ARGV[4] tenant_id (for alert stream)
--- Returns the charged cost in micro-INR.
+-- ARGV[4] tenant_id
+-- ARGV[5] request id
+-- ARGV[6] key id
+-- ARGV[7] how many entries usage.events keeps
 
 local prompt = tonumber(ARGV[2]) or 0
 local completion = tonumber(ARGV[3]) or 0
@@ -20,8 +22,13 @@ end
 redis.call('HINCRBY', KEYS[1], 'tok_used', prompt + completion)
 local new_used = redis.call('HINCRBY', KEYS[1], 'inr_used_micro', cost)
 
+-- The ledger entry. platform copies it to usage_events in Postgres.
+redis.call('XADD', 'usage.events', 'MAXLEN', '~', ARGV[7], '*',
+  'tenant_id', ARGV[4], 'request_id', ARGV[5], 'key_id', ARGV[6], 'model', ARGV[1],
+  'tokens', tostring(prompt + completion), 'cost_micro', tostring(cost))
+
 -- Check budget threshold crossings and emit alerts.
-local tenant_id = ARGV[4] or '0'
+local tenant_id = ARGV[4]
 local inr_limit = tonumber(redis.call('HGET', 'tenant:' .. tenant_id, 'inr_limit_micro')) or 0
 if inr_limit > 0 and cost > 0 then
   local prev = new_used - cost
@@ -40,4 +47,4 @@ if inr_limit > 0 and cost > 0 then
   end
 end
 
-return cost
+return redis.status_reply('OK')

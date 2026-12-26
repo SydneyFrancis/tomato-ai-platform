@@ -11,7 +11,7 @@ from fastapi import Depends, HTTPException, Path, Request, Response
 from fastapi.responses import JSONResponse
 
 from .config import Settings
-from .roles import ACTIVE, READ, Session, User
+from .roles import ACTIVE, READ, ROLE_PERMISSIONS, Session, User
 from .redis_keys import PLATFORM, is_tenant_id
 
 JWT_ALGORITHM = "HS256"
@@ -68,7 +68,7 @@ def _read_token(token: str, settings: Settings) -> dict | None:
 
 
 async def current_session(request: Request) -> Session:
-    """The signed-in user and tenant, with access read fresh from Redis on every request."""
+    """The signed-in user and tenant, with access read fresh from Postgres on every request."""
     svc = request.app.state.services
     settings, users = svc.settings, svc.users
 
@@ -91,6 +91,11 @@ def check_team(session: Session, permission: str, tenant_id: int) -> None:
         raise HTTPException(404, "Team not found")
     if not session.can(permission, tenant_id):
         raise HTTPException(403, f"You need {permission} access to this team")
+
+
+def check_role(role: str) -> None:
+    if role not in ROLE_PERMISSIONS:
+        raise HTTPException(400, f"Role must be one of: {', '.join(ROLE_PERMISSIONS)}")
 
 
 def require_team(permission: str) -> Callable:

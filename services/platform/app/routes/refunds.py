@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 
 from ..auth import require_platform_admin, require_team, require_tenant
-from ..deps import get_refund_agent, get_store, get_users
+from ..deps import get_refund_agent, get_store, get_users, or_404
 from ..store import Store
 from ..user_store import UserStore
 from ..refund_agent import RefundAgent
@@ -12,7 +12,7 @@ router = APIRouter(prefix="/api/refunds", tags=["refunds"])
 
 
 class ManualRefund(BaseModel):
-    tokens: int
+    tokens: int = Field(gt=0)
     reason: str = "manual"
 
 
@@ -61,8 +61,7 @@ async def manual_refund(
     users: UserStore = Depends(get_users),
     refund_agent: RefundAgent = Depends(get_refund_agent),
 ):
-    if not await store.get_team(tenant_id):
-        raise HTTPException(404, "Team not found")
+    or_404(await store.get_team(tenant_id), "Team not found")
     refund = await refund_agent.manual_refund(tenant_id, body.tokens, body.reason)
     await users.audit(session.user_id, "refund.manual", tenant_id, str(body.tokens))
     return refund

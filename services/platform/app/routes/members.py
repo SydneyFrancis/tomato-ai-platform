@@ -1,11 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from ..auth import require_team
-from ..deps import get_store, get_users
+from ..auth import check_role, require_team
+from ..deps import get_store, get_users, or_404
 from ..store import Store
 from ..user_store import UserStore
-from ..roles import DISABLED, MANAGE, READ, ROLE_PERMISSIONS, Session
+from ..roles import DISABLED, MANAGE, READ, Session
 from .auth import EMAIL_MAX_LENGTH
 
 router = APIRouter(prefix="/api/teams/{tenant_id}/members", tags=["members"])
@@ -19,10 +19,9 @@ class SetMember(BaseModel):
 @router.get("")
 async def list_members(tenant_id: int, _=Depends(require_team(READ)), users: UserStore = Depends(get_users)):
     roles = await users.members(tenant_id)
-    found = [u for user_id in roles if (u := await users.get(user_id))]
     return [
         {"user_id": u.user_id, "email": u.email, "status": u.status, "role": roles[u.user_id]}
-        for u in sorted(found, key=lambda u: u.email)
+        for u in (await users.get_many(roles)).values()
     ]
 
 
@@ -39,10 +38,8 @@ async def set_member(
     Owners cannot create accounts: whoever creates one holds its password link,
     and that person may later get access to other teams.
     """
-    if body.role not in ROLE_PERMISSIONS:
-        raise HTTPException(400, f"Role must be one of: {', '.join(ROLE_PERMISSIONS)}")
-    if not await store.get_team(tenant_id):
-        raise HTTPException(404, "Team not found")
+    check_role(body.role)
+    or_404(await store.get_team(tenant_id), "Team not found")
     member = await users.get_by_email(body.email)
     if not member or member.status == DISABLED:
         raise HTTPException(404, "No active account with this email. Ask an admin to invite them.")
@@ -56,10 +53,8 @@ async def remove_member(
     tenant_id: int,
     user_id: str,
     session: Session = Depends(require_team(MANAGE)),
-    store: Store = Depends(get_store),
     users: UserStore = Depends(get_users),
 ):
-    if not await store.get_team(tenant_id) or not await users.remove_role(user_id, tenant_id):
-        raise HTTPException(404, "Member not found")
+    or_404(await users.remove_role(user_id, tenant_id), "Member not found")
     await users.audit(session.user_id, "member.remove", tenant_id, user_id)
     return {"user_id": user_id, "status": "removed"}

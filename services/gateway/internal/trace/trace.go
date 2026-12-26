@@ -19,7 +19,7 @@ const (
 	sourceName   = "gateway"
 )
 
-// Event follows contracts/schemas/trace-event.schema.json. The gateway only
+// Event is the JSON written to the trace stream of the tenant. The gateway only
 // emits events for requests it answers itself (rejections, upstream failures);
 // ai-service emits the event for every request it serves.
 type Event struct {

@@ -33,7 +33,7 @@ const (
 	healthcheckTimeout = 2 * time.Second
 	readyTimeout       = time.Second
 	readHeaderTimeout  = 10 * time.Second
-	idleTimeout        = 120 * time.Second
+	idleTimeout        = 180 * time.Second
 
 	// Shutdown takes at most shutdownTimeout + flushTimeout. The container's
 	// stop_grace_period must be longer, or Docker kills the process first.

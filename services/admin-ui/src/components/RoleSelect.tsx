@@ -1,4 +1,5 @@
 import { Role } from "../api";
+import { capitalize } from "./ui";
 
 const ROLES: Role[] = ["viewer", "member", "owner"];
 
@@ -14,7 +15,7 @@ export default function RoleSelect({ label, value, allowNone, onChange }: Props)
     <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value as Role | "")}
       className="border rounded px-2 py-1 text-sm bg-white">
       {allowNone && <option value="">No access</option>}
-      {ROLES.map((r) => <option key={r} value={r}>{r.charAt(0).toUpperCase() + r.slice(1)}</option>)}
+      {ROLES.map((r) => <option key={r} value={r}>{capitalize(r)}</option>)}
     </select>
   );
 }

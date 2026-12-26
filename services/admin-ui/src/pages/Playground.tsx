@@ -1,16 +1,11 @@
-import { FormEvent, useRef, useState } from "react";
-import { api, type Prompt } from "../api";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { api, type Message, type Prompt } from "../api";
 import { useSession } from "../session";
 
-interface Message {
-  role: "user" | "assistant" | "system";
-  content: string;
-}
+const MODELS = ["gpt-4o", "gpt-4o-mini", "gemini-1.5-pro", "gemini-1.5-flash"];
 
-interface CompletionResponse {
-  choices?: { message?: { content?: string } }[];
-  error?: { message?: string };
-}
+/** The names used as {{name}} in a template. */
+const variablesOf = (template: string) => [...new Set([...template.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]))];
 
 export default function Playground() {
   const { user } = useSession();
@@ -25,15 +20,9 @@ export default function Playground() {
   const [variables, setVariables] = useState<Record<string, string>>({});
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  useState(() => {
-    api.listPrompts().then(setPrompts).catch(() => {});
-  });
-
-  const extractVariables = (template: string): string[] => {
-    const matches = template.match(/\{\{(\w+)\}\}/g);
-    if (!matches) return [];
-    return [...new Set(matches.map((m) => m.slice(2, -2)))];
-  };
+  useEffect(() => {
+    api.listPrompts().then(setPrompts).catch((e) => setError(e.message));
+  }, []);
 
   const handlePromptSelect = async (promptId: string) => {
     setSelectedPrompt(promptId);
@@ -44,8 +33,7 @@ export default function Playground() {
     }
     try {
       const prompt = await api.getPrompt(promptId);
-      const vars = extractVariables(prompt.template);
-      setVariables(Object.fromEntries(vars.map((v) => [v, ""])));
+      setVariables(Object.fromEntries(variablesOf(prompt.template).map((v) => [v, ""])));
       setSystemPrompt(prompt.template);
     } catch (e: any) {
       setError(e.message);
@@ -74,18 +62,7 @@ export default function Playground() {
     apiMessages.push(...newMessages);
 
     try {
-      const res = await fetch("/api/playground/completions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, messages: apiMessages }),
-      });
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error?.message || body.detail || `${res.status}`);
-      }
-
-      const data: CompletionResponse = await res.json();
+      const data = await api.complete(model, apiMessages);
       const content = data.choices?.[0]?.message?.content || "(empty response)";
       setMessages([...newMessages, { role: "assistant", content }]);
     } catch (e: any) {
@@ -119,10 +96,7 @@ export default function Playground() {
             className="w-full border rounded px-3 py-2 text-sm"
           >
             <option value="auto">auto (team policy)</option>
-            <option value="gpt-4o">gpt-4o</option>
-            <option value="gpt-4o-mini">gpt-4o-mini</option>
-            <option value="gemini-1.5-pro">gemini-1.5-pro</option>
-            <option value="gemini-1.5-flash">gemini-1.5-flash</option>
+            {MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
         </div>
 

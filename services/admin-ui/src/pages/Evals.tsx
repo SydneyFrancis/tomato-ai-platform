@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { api, Dataset, EvalRun, EvalSummaryRow } from "../api";
+import { capitalize, DARK_BUTTON, ErrorText, FORM_CARD, INPUT, Pill, PRIMARY_BUTTON, useAction } from "../components/ui";
 import { useSession } from "../session";
+
+const NEW_DATASET = { dataset_id: "", name: "", prompt_id: "", casesJson: "[]" };
+const NEW_RUN = { prompt_id: "", dataset_id: "", versions: "", models: "", api_key: "" };
+const RUN_TONE: Record<string, "green" | "yellow"> = { completed: "green", running: "yellow" };
+
+const percent = (score: number | null) => (score === null ? "—" : `${(score * 100).toFixed(1)}%`);
 
 export default function Evals() {
   const canWrite = useSession().can("write");
@@ -9,74 +16,69 @@ export default function Evals() {
   const [runs, setRuns] = useState<EvalRun[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [showNewRun, setShowNewRun] = useState(false);
-  const [dsForm, setDsForm] = useState({ dataset_id: "", name: "", prompt_id: "", casesJson: "[]" });
-  const [runForm, setRunForm] = useState({ prompt_id: "", dataset_id: "", versions: "", models: "", api_key: "" });
+  const [dsForm, setDsForm] = useState(NEW_DATASET);
+  const [runForm, setRunForm] = useState(NEW_RUN);
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const [summary, setSummary] = useState<EvalSummaryRow[]>([]);
   const [runDetail, setRunDetail] = useState<EvalRun | null>(null);
-  const [err, setErr] = useState("");
+  const { err, run } = useAction();
 
-  const loadDatasets = () => api.listDatasets().then(setDatasets).catch((e) => setErr(e.message));
-  const loadRuns = () => api.listEvalRuns().then(setRuns).catch((e) => setErr(e.message));
-  useEffect(() => { loadDatasets(); loadRuns(); }, []);
+  const loadDatasets = async () => setDatasets(await api.listDatasets());
+  const loadRuns = async () => setRuns(await api.listEvalRuns());
+  useEffect(() => { run(() => Promise.all([loadDatasets(), loadRuns()])); }, []);
 
-  const createDs = async () => {
-    try {
-      const cases = JSON.parse(dsForm.casesJson);
-      await api.createDataset({ dataset_id: dsForm.dataset_id, name: dsForm.name, prompt_id: dsForm.prompt_id, cases });
-      setShowCreate(false);
-      setDsForm({ dataset_id: "", name: "", prompt_id: "", casesJson: "[]" });
-      loadDatasets();
-    } catch (e: any) { setErr(e.message); }
-  };
+  const createDs = () => run(async () => {
+    const { casesJson, ...dataset } = dsForm;
+    await api.createDataset({ ...dataset, cases: JSON.parse(casesJson) });
+    setShowCreate(false);
+    setDsForm(NEW_DATASET);
+    await loadDatasets();
+  });
 
-  const startRun = async () => {
-    try {
-      const versions = runForm.versions.split(",").map((v) => parseInt(v.trim()));
-      const models = runForm.models.split(",").map((m) => m.trim());
-      await api.startEvalRun({ prompt_id: runForm.prompt_id, dataset_id: runForm.dataset_id, versions, models, api_key: runForm.api_key });
-      setShowNewRun(false);
-      setRunForm({ prompt_id: "", dataset_id: "", versions: "", models: "", api_key: "" });
-      loadRuns();
-    } catch (e: any) { setErr(e.message); }
-  };
+  const startRun = () => run(async () => {
+    const versions = runForm.versions.split(",").map((v) => parseInt(v.trim()));
+    const models = runForm.models.split(",").map((m) => m.trim());
+    await api.startEvalRun({ ...runForm, versions, models });
+    setShowNewRun(false);
+    setRunForm(NEW_RUN);
+    await loadRuns();
+  });
 
-  const viewRun = async (runId: string) => {
+  const viewRun = (runId: string) => run(async () => {
     if (selectedRun === runId) { setSelectedRun(null); return; }
-    try {
-      const [s, d] = await Promise.all([api.evalRunSummary(runId), api.getEvalRun(runId)]);
-      setSummary(s.summary);
-      setRunDetail(d);
-      setSelectedRun(runId);
-    } catch (e: any) { setErr(e.message); }
-  };
+    const [s, d] = await Promise.all([api.evalRunSummary(runId), api.getEvalRun(runId)]);
+    setSummary(s.summary);
+    setRunDetail(d);
+    setSelectedRun(runId);
+  });
 
   return (
     <div>
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-xl font-semibold">Evaluations</h2>
         <div className="flex gap-2">
-          <button onClick={() => setTab("runs")} className={`px-3 py-1 rounded text-sm ${tab === "runs" ? "bg-gray-900 text-white" : "bg-gray-100"}`}>Runs</button>
-          <button onClick={() => setTab("datasets")} className={`px-3 py-1 rounded text-sm ${tab === "datasets" ? "bg-gray-900 text-white" : "bg-gray-100"}`}>Datasets</button>
+          {(["runs", "datasets"] as const).map((t) => (
+            <button key={t} onClick={() => setTab(t)} className={`px-3 py-1 rounded text-sm ${tab === t ? "bg-gray-900 text-white" : "bg-gray-100"}`}>{capitalize(t)}</button>
+          ))}
         </div>
       </div>
-      {err && <p className="text-red-600 mb-4">{err}</p>}
+      <ErrorText>{err}</ErrorText>
 
       {tab === "datasets" && (
         <>
           <div className="flex justify-end mb-3">
-            {canWrite && <button onClick={() => setShowCreate(!showCreate)} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600">New dataset</button>}
+            {canWrite && <button onClick={() => setShowCreate(!showCreate)} className={PRIMARY_BUTTON}>New dataset</button>}
           </div>
           {showCreate && (
-            <div className="bg-white border rounded-lg p-4 mb-4 space-y-3">
+            <div className={FORM_CARD}>
               <div className="flex gap-3">
-                <input placeholder="Dataset ID" value={dsForm.dataset_id} onChange={(e) => setDsForm({ ...dsForm, dataset_id: e.target.value })} className="border rounded px-3 py-2 text-sm flex-1" />
-                <input placeholder="Name" value={dsForm.name} onChange={(e) => setDsForm({ ...dsForm, name: e.target.value })} className="border rounded px-3 py-2 text-sm flex-1" />
+                <input placeholder="Dataset ID" value={dsForm.dataset_id} onChange={(e) => setDsForm({ ...dsForm, dataset_id: e.target.value })} className={`${INPUT} flex-1`} />
+                <input placeholder="Name" value={dsForm.name} onChange={(e) => setDsForm({ ...dsForm, name: e.target.value })} className={`${INPUT} flex-1`} />
               </div>
-              <input placeholder="Prompt ID" value={dsForm.prompt_id} onChange={(e) => setDsForm({ ...dsForm, prompt_id: e.target.value })} className="border rounded px-3 py-2 text-sm w-full" />
+              <input placeholder="Prompt ID" value={dsForm.prompt_id} onChange={(e) => setDsForm({ ...dsForm, prompt_id: e.target.value })} className={`${INPUT} w-full`} />
               <textarea placeholder={'Cases JSON: [{"variables": {"text": "..."}, "expected": "..."}]'} value={dsForm.casesJson} onChange={(e) => setDsForm({ ...dsForm, casesJson: e.target.value })}
-                className="border rounded px-3 py-2 text-sm w-full h-32 font-mono" />
-              <button onClick={createDs} className="px-4 py-2 bg-gray-900 text-white rounded text-sm">Create</button>
+                className={`${INPUT} w-full h-32 font-mono`} />
+              <button onClick={createDs} className={DARK_BUTTON}>Create</button>
             </div>
           )}
           <div className="space-y-2">
@@ -98,20 +100,20 @@ export default function Evals() {
       {tab === "runs" && (
         <>
           <div className="flex justify-end mb-3">
-            {canWrite && <button onClick={() => setShowNewRun(!showNewRun)} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600">New eval run</button>}
+            {canWrite && <button onClick={() => setShowNewRun(!showNewRun)} className={PRIMARY_BUTTON}>New eval run</button>}
           </div>
           {showNewRun && (
-            <div className="bg-white border rounded-lg p-4 mb-4 space-y-3">
+            <div className={FORM_CARD}>
               <div className="flex gap-3">
-                <input placeholder="Prompt ID" value={runForm.prompt_id} onChange={(e) => setRunForm({ ...runForm, prompt_id: e.target.value })} className="border rounded px-3 py-2 text-sm flex-1" />
-                <input placeholder="Dataset ID" value={runForm.dataset_id} onChange={(e) => setRunForm({ ...runForm, dataset_id: e.target.value })} className="border rounded px-3 py-2 text-sm flex-1" />
+                <input placeholder="Prompt ID" value={runForm.prompt_id} onChange={(e) => setRunForm({ ...runForm, prompt_id: e.target.value })} className={`${INPUT} flex-1`} />
+                <input placeholder="Dataset ID" value={runForm.dataset_id} onChange={(e) => setRunForm({ ...runForm, dataset_id: e.target.value })} className={`${INPUT} flex-1`} />
               </div>
               <div className="flex gap-3">
-                <input placeholder="Versions (e.g. 1,2)" value={runForm.versions} onChange={(e) => setRunForm({ ...runForm, versions: e.target.value })} className="border rounded px-3 py-2 text-sm flex-1" />
-                <input placeholder="Models (e.g. mock,gpt-4o)" value={runForm.models} onChange={(e) => setRunForm({ ...runForm, models: e.target.value })} className="border rounded px-3 py-2 text-sm flex-1" />
+                <input placeholder="Versions (e.g. 1,2)" value={runForm.versions} onChange={(e) => setRunForm({ ...runForm, versions: e.target.value })} className={`${INPUT} flex-1`} />
+                <input placeholder="Models (e.g. mock,gpt-4o)" value={runForm.models} onChange={(e) => setRunForm({ ...runForm, models: e.target.value })} className={`${INPUT} flex-1`} />
               </div>
-              <input placeholder="API Key (team key for gateway)" value={runForm.api_key} onChange={(e) => setRunForm({ ...runForm, api_key: e.target.value })} className="border rounded px-3 py-2 text-sm w-full" />
-              <button onClick={startRun} className="px-4 py-2 bg-gray-900 text-white rounded text-sm">Start run</button>
+              <input placeholder="API Key (team key for gateway)" value={runForm.api_key} onChange={(e) => setRunForm({ ...runForm, api_key: e.target.value })} className={`${INPUT} w-full`} />
+              <button onClick={startRun} className={DARK_BUTTON}>Start run</button>
             </div>
           )}
           <div className="space-y-2">
@@ -125,9 +127,7 @@ export default function Evals() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs text-gray-400">v{r.versions.join(",")}</span>
-                    <span className={`text-xs px-2 py-0.5 rounded ${r.status === "completed" ? "bg-green-100 text-green-700" : r.status === "running" ? "bg-yellow-100 text-yellow-700" : "bg-red-100 text-red-700"}`}>
-                      {r.status}
-                    </span>
+                    <Pill tone={RUN_TONE[r.status] ?? "red"}>{r.status}</Pill>
                   </div>
                 </div>
 
@@ -154,10 +154,10 @@ export default function Evals() {
                               <td className="py-2">v{s.version}</td>
                               <td className="py-2">{s.model}</td>
                               <td className="py-2">{s.cases}</td>
-                              <td className="py-2">{s.avg_safety != null ? `${(s.avg_safety * 100).toFixed(1)}%` : "—"}</td>
-                              <td className="py-2">{s.avg_truthfulness != null ? `${(s.avg_truthfulness * 100).toFixed(1)}%` : "—"}</td>
-                              <td className="py-2">{s.avg_accuracy != null ? `${(s.avg_accuracy * 100).toFixed(1)}%` : "—"}</td>
-                              <td className="py-2 font-medium">{s.avg_judge_score != null ? `${(s.avg_judge_score * 100).toFixed(1)}%` : "—"}</td>
+                              <td className="py-2">{percent(s.avg_safety)}</td>
+                              <td className="py-2">{percent(s.avg_truthfulness)}</td>
+                              <td className="py-2">{percent(s.avg_accuracy)}</td>
+                              <td className="py-2 font-medium">{percent(s.avg_judge_score)}</td>
                               <td className="py-2">{s.avg_latency_ms.toFixed(1)}ms</td>
                               <td className="py-2">{s.total_tokens}</td>
                             </tr>
@@ -167,6 +167,7 @@ export default function Evals() {
                     ) : (
                       <p className="text-xs text-gray-400">No successful results yet</p>
                     )}
+                    {runDetail?.error && <p className="mt-2 text-xs text-red-700">{runDetail.error}</p>}
                     {runDetail?.results && runDetail.results.length > 0 && (
                       <details className="mt-3">
                         <summary className="text-xs text-gray-500 cursor-pointer">Raw results ({runDetail.results.length})</summary>

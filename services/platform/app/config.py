@@ -4,24 +4,18 @@ from pydantic_settings import BaseSettings
 MICRO_INR = 1_000_000
 DEFAULT_RPM = 60
 DEFAULT_TOK_LIMIT = 1_000_000
+DEFAULT_INR_LIMIT = 500
 JWT_SECRET_MIN_LENGTH = 32
 
-
-ALERT_THRESHOLDS = (80, 100)
+USAGE_STREAM = "usage.events"
 ALERT_STREAM = "budget.alerts"
-ALERT_CONSUMER_GROUP = "platform"
-ALERT_CONSUMER_NAME = "alerts-0"
-
 ANOMALY_STREAM = "budget.anomalies"
-ANOMALY_CONSUMER_GROUP = "platform"
-ANOMALY_CONSUMER_NAME = "anomaly-0"
 ANOMALY_SPEND_KEY_PREFIX = "anomaly:spend:"
 ANOMALY_WINDOW_HOURS = 24
 ANOMALY_SPIKE_RATIO = 2.5
 
 
 class Settings(BaseSettings):
-    listen_port: int = 8001
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql://tomato_platform:localdev@localhost:15432/tomato"
     internal_token: str = ""
@@ -33,7 +27,6 @@ class Settings(BaseSettings):
     # Only turn off for plain-HTTP local use.
     cookie_secure: bool = True
     gateway_url: str = "http://gateway:8080"
-    provider_names: list[str] = ["openai", "gemini"]
     agent_api_key: str = ""
     agent_model: str = "gpt-4o-mini"
     # SMTP for budget alerts. Leave smtp_host empty to disable email sending.

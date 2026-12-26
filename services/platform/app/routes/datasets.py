@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from ..auth import require_tenant
-from ..deps import get_store
+from ..deps import get_store, or_404
 from ..store import Store
 from ..roles import READ, WRITE, Session
 
@@ -28,7 +28,4 @@ async def list_datasets(session: Session = Depends(require_tenant(READ)), store:
 
 @router.get("/{dataset_id}")
 async def get_dataset(dataset_id: str, session: Session = Depends(require_tenant(READ)), store: Store = Depends(get_store)):
-    ds = await store.get_dataset(session.tenant_id, dataset_id)
-    if not ds:
-        raise HTTPException(404, "Dataset not found")
-    return ds
+    return or_404(await store.get_dataset(session.tenant_id, dataset_id), "Dataset not found")

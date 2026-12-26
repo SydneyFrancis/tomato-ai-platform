@@ -9,5 +9,8 @@ __pycache__/
 node_modules/
 dist/
 coverage/
+.coverage
+.pytest_cache/
+*.tsbuildinfo
 preview.html
 certs/

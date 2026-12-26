@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 
 from ..auth import require_team
 from ..config import DEFAULT_RPM
-from ..deps import get_store, get_users
+from ..deps import get_store, get_users, or_404
 from ..store import Store
 from ..user_store import UserStore
 from ..roles import DELETE, READ, WRITE, Session
@@ -27,8 +27,7 @@ async def issue_key(
 ):
     if not session.user.is_admin and not 1 <= body.rpm <= MAX_MEMBER_RPM:
         raise HTTPException(400, f"rpm must be between 1 and {MAX_MEMBER_RPM}")
-    if not await store.get_team(tenant_id):
-        raise HTTPException(404, "Team not found")
+    or_404(await store.get_team(tenant_id), "Team not found")
     key = await store.issue_key(tenant_id, body.rpm, created_by=session.user_id)
     await users.audit(session.user_id, "key.create", tenant_id, key["key_id"])
     return key
@@ -42,9 +41,8 @@ async def list_keys(
     users: UserStore = Depends(get_users),
 ):
     keys = await store.list_keys(tenant_id)
-    creators = {k["created_by"] for k in keys if k.get("created_by")}
-    emails = {uid: found.email for uid in creators if (found := await users.get(uid))}
-    return [{**k, "created_by": emails.get(k.get("created_by"), "")} for k in keys]
+    creators = await users.get_many({k["created_by"] for k in keys})
+    return [{**k, "created_by": creators[k["created_by"]].email if k["created_by"] in creators else ""} for k in keys]
 
 
 @router.delete("/{key_id}")
@@ -55,7 +53,6 @@ async def revoke_key(
     store: Store = Depends(get_store),
     users: UserStore = Depends(get_users),
 ):
-    if not await store.revoke_key(tenant_id, key_id):
-        raise HTTPException(404, "Key not found")
+    or_404(await store.revoke_key(tenant_id, key_id), "Key not found")
     await users.audit(session.user_id, "key.revoke", tenant_id, key_id)
     return {"key_id": key_id, "status": "revoked"}

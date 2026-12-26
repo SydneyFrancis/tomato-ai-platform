@@ -24,6 +24,8 @@ from .tools import (
     sql_query,
 )
 
+TRACE_FILTERS = next(td for td in TOOL_DEFINITIONS if td["name"] == "get_traces")["parameters"]["properties"]
+
 log = logging.getLogger(__name__)
 
 settings = Settings()
@@ -91,18 +93,12 @@ async def mcp_jsonrpc(request: Request, authorization: str | None = Header(None)
             "serverInfo": {"name": "tomato-mcp", "version": "1.0.0"},
         })
     if method == "tools/list":
-        mcp_tools = []
-        for td in TOOL_DEFINITIONS:
-            mcp_tools.append({
-                "name": td["name"],
-                "description": td["description"],
-                "inputSchema": td["parameters"],
-            })
-        return _jsonrpc_ok(req_id, {"tools": mcp_tools})
+        return _jsonrpc_ok(req_id, {"tools": [
+            {"name": td["name"], "description": td["description"], "inputSchema": td["parameters"]}
+            for td in TOOL_DEFINITIONS
+        ]})
     if method == "tools/call":
-        name = params.get("name", "")
-        arguments = params.get("arguments", {})
-        result = await _dispatch(name, arguments)
+        result = await _dispatch(params.get("name", ""), params.get("arguments", {}))
         return _jsonrpc_ok(req_id, {
             "content": [{"type": "text", "text": json.dumps(result, default=str)}],
         })
@@ -129,18 +125,7 @@ async def _dispatch(tool_name: str, params: dict):
     if tool_name == "list_tables":
         return await list_tables(sf)
     if tool_name == "get_traces":
-        return await get_traces(
-            rdb,
-            tenant_id=params.get("tenant_id", 0),
-            count=params.get("count", 50),
-            model=params.get("model"),
-            provider=params.get("provider"),
-            status_code=params.get("status_code"),
-            since_seconds=params.get("since_seconds"),
-            prompt_contains=params.get("prompt_contains"),
-            response_contains=params.get("response_contains"),
-            trace_id=params.get("trace_id"),
-        )
+        return await get_traces(rdb, **{name: params[name] for name in TRACE_FILTERS if name in params})
     if tool_name == "get_analytics":
         return await get_analytics(rdb, params.get("tenant_id", 0), params.get("window_seconds", 3600))
     if tool_name == "get_eval_results":
@@ -155,5 +140,5 @@ async def _dispatch(tool_name: str, params: dict):
         eid = params.get("experiment_id")
         if tid is None or eid is None:
             return {"error": "tenant_id and experiment_id are required"}
-        return await get_experiment_metrics(sf, rdb, tid, eid)
+        return await get_experiment_metrics(sf, tid, eid)
     return {"error": f"unknown tool: {tool_name}"}

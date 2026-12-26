@@ -12,16 +12,13 @@ from contextlib import asynccontextmanager
 import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-
-def _asyncpg_url(dsn: str) -> str:
-    if dsn.startswith("postgresql://"):
-        return dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
-    return dsn
+from .config import POOL_SIZE
 
 
-def create_engine(dsn: str, pool_size: int = 5) -> AsyncEngine:
+def create_engine(dsn: str) -> AsyncEngine:
     return create_async_engine(
-        _asyncpg_url(dsn), pool_size=pool_size, pool_pre_ping=True,
+        dsn.replace("postgresql://", "postgresql+asyncpg://", 1), pool_size=POOL_SIZE, max_overflow=0, pool_pre_ping=True,
+        connect_args={"server_settings": {"default_transaction_read_only": "on"}},
     )
 
 

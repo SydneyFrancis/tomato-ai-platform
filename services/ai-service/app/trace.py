@@ -2,24 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
+import math
 from typing import Any
 
-try:
-    import orjson
-    def _dumps(obj: dict) -> str:
-        return orjson.dumps(obj).decode()
-    _loads = orjson.loads
-except ImportError:
-    import json
-    _dumps = json.dumps
-    _loads = json.loads
-
+import orjson
 import redis.asyncio as aioredis
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from . import otel_exporter
-from .config import PLATFORM_TENANT
+from .config import TOKENS_PER_PRICE
+from .database import is_unreachable, tenant_session
 
 log = logging.getLogger(__name__)
 
@@ -29,54 +22,66 @@ CONSUMER_GROUP = "trace-persist"
 CONSUMER_NAME = "ai-service"
 CONSUMER_BATCH = 50
 CONSUMER_BLOCK_MS = 2000
+UNFINISHED = "0"
+NEW = ">"
+RETRY_SECONDS = 1
+HTTP_OK = 200
+DEFAULT_PRICE = "__default__"
+
+INSERT_TRACE = sa_text(
+    "INSERT INTO request_traces "
+    "(tenant_id, stream_id, request_id, trace_id, source, provider, model, "
+    "status, latency_ms, prompt_tokens, completion_tokens, "
+    "experiment_id, variant, error_code, cache_hit, is_stream, created_at) "
+    "VALUES (:tid, :sid, :rid, :trc, 'ai-service', :provider, :model, "
+    ":status, :latency, :ptok, :ctok, :eid, :var, :error, :hit, :stream, to_timestamp(:ts)) "
+    "ON CONFLICT DO NOTHING"
+)
 
 
-async def _do_emit(r: aioredis.Redis, event: dict[str, Any]) -> None:
+async def _cost_micro(r: aioredis.Redis, event: dict[str, Any]) -> int:
+    """What the gateway charges for this request (the same sum as settle.lua)."""
+    if event["cache_hit"] or event["status"] != HTTP_OK:
+        return 0
+    for model in (event["model"], DEFAULT_PRICE):
+        price = await r.hmget(f"price:{model}", "in_micro_per_1k", "out_micro_per_1k")
+        if price[0] is not None:
+            used = event["prompt_tokens"] * int(price[0]) + event["completion_tokens"] * int(price[1] or 0)
+            return math.ceil(used / TOKENS_PER_PRICE)
+    return 0
+
+
+async def emit(r: aioredis.Redis, event: dict[str, Any]) -> None:
+    """Add the event to the tenant's stream. Run it as a task: it must not hold up the response."""
     try:
-        stream = f"{STREAM_PREFIX}{event.get('tenant_id', PLATFORM_TENANT)}"
-        await r.xadd(stream, {"data": _dumps(event)}, maxlen=MAX_EVENTS_PER_TENANT)
+        event = {**event, "cost_micro": await _cost_micro(r, event)}
+        stream = f"{STREAM_PREFIX}{event['tenant_id']}"
+        await r.xadd(stream, {"data": orjson.dumps(event).decode()}, maxlen=MAX_EVENTS_PER_TENANT)
         otel_exporter.emit_span(event)
     except Exception:
         log.exception("failed to emit trace event")
 
 
-def emit_bg(r: aioredis.Redis, event: dict[str, Any]) -> None:
-    """Fire-and-forget trace emit — does not block the response path."""
-    event.setdefault("ts", time.time())
-    asyncio.get_event_loop().create_task(_do_emit(r, event))
-
-
-async def _persist_event(db_sf: Any, ev: dict[str, Any]) -> None:
-    async with db_sf() as session:
-        await session.execute(
-            sa_text("SELECT set_config('app.tenant_id', :tid, true)"),
-            {"tid": str(ev["tenant_id"])},
-        )
-        await session.execute(
-            sa_text(
-                "INSERT INTO request_traces "
-                "(tenant_id, stream_id, request_id, trace_id, source, provider, model, "
-                "status, latency_ms, prompt_tokens, completion_tokens, "
-                "experiment_id, variant, created_at) "
-                "VALUES (:tid, :sid, :rid, :trc, 'ai-service', :provider, :model, "
-                ":status, :latency, :ptok, :ctok, :eid, :var, now()) "
-                "ON CONFLICT DO NOTHING"
-            ),
-            {
-                "tid": ev["tenant_id"],
-                "sid": f"{ev.get('request_id', '')}-{ev.get('provider', '')}",
-                "rid": ev.get("request_id", ""),
-                "trc": ev.get("trace_id", ""),
-                "provider": ev.get("provider"),
-                "model": ev.get("model"),
-                "status": ev.get("status", 200),
-                "latency": ev.get("latency_ms", 0),
-                "ptok": ev.get("prompt_tokens", 0),
-                "ctok": ev.get("completion_tokens", 0),
-                "eid": ev.get("experiment_id"),
-                "var": ev.get("variant"),
-            },
-        )
+async def _persist_event(db: async_sessionmaker, ev: dict[str, Any]) -> None:
+    async with tenant_session(db, ev["tenant_id"]) as session:
+        await session.execute(INSERT_TRACE, {
+            "tid": ev["tenant_id"],
+            "sid": f"{ev.get('request_id', '')}-{ev.get('provider', '')}",
+            "rid": ev.get("request_id", ""),
+            "trc": ev.get("trace_id", ""),
+            "provider": ev.get("provider"),
+            "model": ev.get("model"),
+            "status": ev.get("status", 200),
+            "latency": ev.get("latency_ms", 0),
+            "ptok": ev.get("prompt_tokens", 0),
+            "ctok": ev.get("completion_tokens", 0),
+            "eid": ev.get("experiment_id"),
+            "var": ev.get("variant"),
+            "error": ev.get("error_code") or None,
+            "hit": ev.get("cache_hit", False),
+            "stream": ev.get("stream", False),
+            "ts": ev["ts"],
+        })
         await session.commit()
 
 
@@ -89,52 +94,46 @@ async def _ensure_groups(r: aioredis.Redis, streams: list[str]) -> None:
                 raise
 
 
-async def _consume_once(r: aioredis.Redis, db_sf: Any, streams: dict[str, str]) -> int:
+async def _consume_once(r: aioredis.Redis, db: async_sessionmaker, streams: list[str], position: str) -> bool:
+    """Store one batch. False when there was nothing to read."""
     results = await r.xreadgroup(
-        CONSUMER_GROUP, CONSUMER_NAME, streams,
+        CONSUMER_GROUP, CONSUMER_NAME, dict.fromkeys(streams, position),
         count=CONSUMER_BATCH, block=CONSUMER_BLOCK_MS,
     )
-    persisted = 0
-    for stream_name, messages in results:
+    for stream, messages in results:
         for msg_id, fields in messages:
-            try:
-                raw = fields.get(b"data") or fields.get("data")
-                if raw is None:
-                    await r.xack(stream_name, CONSUMER_GROUP, msg_id)
-                    continue
-                ev = _loads(raw if isinstance(raw, (bytes, bytearray)) else raw.encode())
-                await _persist_event(db_sf, ev)
-                persisted += 1
-            except Exception:
-                log.exception("trace consumer: failed to persist event %s", msg_id)
-            await r.xack(stream_name, CONSUMER_GROUP, msg_id)
-    return persisted
+            # The gateway's own events have an "event" field instead and are not stored.
+            raw = fields.get(b"data")
+            while raw is not None:
+                try:
+                    await _persist_event(db, orjson.loads(raw))
+                except Exception as exc:
+                    if is_unreachable(exc):
+                        log.warning("trace consumer: waiting for Postgres (%s)", type(exc).__name__)
+                        await asyncio.sleep(RETRY_SECONDS)
+                        continue
+                    log.exception("trace consumer: skipping event %s", msg_id)
+                break
+            await r.xack(stream, CONSUMER_GROUP, msg_id)
+    return any(messages for _, messages in results)
 
 
-async def run_consumer(r: aioredis.Redis, db_sf: Any) -> None:
-    """Background consumer: reads trace events from Redis Streams and persists to Postgres."""
+async def run_consumer(r: aioredis.Redis, db: async_sessionmaker) -> None:
+    """Background consumer: reads trace events from Redis Streams and persists to Postgres.
+
+    r must return bytes (decode_responses=False).
+    """
     log.info("trace consumer started (group=%s)", CONSUMER_GROUP)
+    position = UNFINISHED  # what was read before a restart but not stored
     while True:
         try:
-            keys = []
-            cursor = b"0"
-            while True:
-                cursor, found = await r.scan(cursor, match=f"{STREAM_PREFIX}*", count=100)
-                keys.extend(found)
-                if cursor == b"0" or cursor == 0:
-                    break
-            if not keys:
-                await asyncio.sleep(1)
+            streams = [key.decode() async for key in r.scan_iter(match=f"{STREAM_PREFIX}*", count=100)]
+            if not streams:
+                await asyncio.sleep(RETRY_SECONDS)
                 continue
-            stream_names = [k.decode() if isinstance(k, bytes) else k for k in keys]
-            await _ensure_groups(r, stream_names)
-            streams = {s: ">" for s in stream_names}
-            await _consume_once(r, db_sf, streams)
-        except asyncio.CancelledError:
-            log.info("trace consumer stopping")
-            return
+            await _ensure_groups(r, streams)
+            if not await _consume_once(r, db, streams, position):
+                position = NEW
         except Exception:
-            log.exception("trace consumer error, retrying in 1s")
-            await asyncio.sleep(1)
-
-
+            log.exception("trace consumer error, retrying in %ds", RETRY_SECONDS)
+            await asyncio.sleep(RETRY_SECONDS)

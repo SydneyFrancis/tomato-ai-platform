@@ -72,4 +72,3 @@ func (r *ChatRequest) ForwardBody() ([]byte, error) {
 	r.raw["stream_options"] = encoded
 	return json.Marshal(r.raw)
 }
-

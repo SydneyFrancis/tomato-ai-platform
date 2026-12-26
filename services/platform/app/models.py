@@ -92,6 +92,29 @@ class ModelPrice(Base):
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
 
+class UsageEvent(Base):
+    __tablename__ = "usage_events"
+
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.tenant_id"), primary_key=True)
+    request_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    key_id: Mapped[Optional[str]] = mapped_column(Text)
+    model: Mapped[Optional[str]] = mapped_column(Text)
+    tokens: Mapped[int] = mapped_column(BigInteger)
+    cost_micro: Mapped[int] = mapped_column(BigInteger)
+    reason: Mapped[str] = mapped_column(Text)
+
+
+class Budget(Base):
+    """Kept by a trigger on usage_events."""
+
+    __tablename__ = "budgets"
+
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.tenant_id"), primary_key=True)
+    tok_used: Mapped[int] = mapped_column(BigInteger)
+    inr_used_micro: Mapped[int] = mapped_column(BigInteger)
+
+
 class Prompt(Base):
     __tablename__ = "prompts"
 

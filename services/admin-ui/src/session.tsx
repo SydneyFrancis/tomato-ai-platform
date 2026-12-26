@@ -9,6 +9,8 @@ interface Session {
   notice: string;
   /** Without a team: on the tenant this session is for. Only decides what to show; the server checks every request. */
   can: (permission: Permission, tenantId?: number) => boolean;
+  /** An admin whose session covers all teams, which is what users, pricing and new teams need. */
+  platformAdmin: boolean;
 }
 
 const SessionContext = createContext<Session>(null!);
@@ -48,5 +50,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return user.is_admin || [tenantId, PLATFORM].some((t) => user.permissions[t]?.includes(permission));
   };
 
-  return <SessionContext.Provider value={{ user, loading, setUser, notice, can }}>{children}</SessionContext.Provider>;
+  const platformAdmin = !!user?.is_admin && user.tenant_id === PLATFORM;
+
+  return <SessionContext.Provider value={{ user, loading, setUser, notice, can, platformAdmin }}>{children}</SessionContext.Provider>;
 }

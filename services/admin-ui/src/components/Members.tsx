@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, Member, Role } from "../api";
 import { useSession } from "../session";
 import RoleSelect from "./RoleSelect";
+import { useAction } from "./ui";
 
 export default function Members({ tenantId }: { tenantId: number }) {
   const { can } = useSession();
@@ -9,20 +10,18 @@ export default function Members({ tenantId }: { tenantId: number }) {
   const [members, setMembers] = useState<Member[]>([]);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("viewer");
-  const [err, setErr] = useState("");
+  const { err, run } = useAction();
 
-  const run = async (action: () => Promise<unknown>) => {
-    setErr("");
-    try { await action(); setMembers(await api.listMembers(tenantId)); } catch (e: any) { setErr(e.message); }
-  };
-  useEffect(() => { run(async () => {}); }, [tenantId]);
+  const load = async () => setMembers(await api.listMembers(tenantId));
+  const change = (action: () => Promise<unknown>) => run(async () => { await action(); await load(); });
+  useEffect(() => { run(load); }, [tenantId]);
 
   return (
     <section>
       <h3 className="text-lg font-medium mb-3 mt-6">Members</h3>
       {err && <p role="alert" className="text-red-700 text-sm mb-3">{err}</p>}
       {manage && (
-        <form onSubmit={(e) => { e.preventDefault(); run(async () => { await api.setMember(tenantId, email, role); setEmail(""); }); }}
+        <form onSubmit={(e) => { e.preventDefault(); change(async () => { await api.setMember(tenantId, email, role); setEmail(""); }); }}
           className="flex flex-wrap gap-2 mb-3">
           <input type="email" required aria-label="Email" placeholder="Email of an existing user" value={email} onChange={(e) => setEmail(e.target.value)}
             className="border rounded px-3 py-2 text-sm w-72" />
@@ -37,8 +36,8 @@ export default function Members({ tenantId }: { tenantId: number }) {
             <span className="flex-1">{m.email}{m.status !== "active" && <span className="text-gray-500"> ({m.status})</span>}</span>
             {manage ? (
               <>
-                <RoleSelect label={`Role of ${m.email}`} value={m.role} onChange={(r) => r && run(() => api.setMember(tenantId, m.email, r))} />
-                <button onClick={() => run(() => api.removeMember(tenantId, m.user_id))} className="text-red-700 hover:underline text-xs">Remove</button>
+                <RoleSelect label={`Role of ${m.email}`} value={m.role} onChange={(r) => r && change(() => api.setMember(tenantId, m.email, r))} />
+                <button onClick={() => change(() => api.removeMember(tenantId, m.user_id))} className="text-red-700 hover:underline text-xs">Remove</button>
               </>
             ) : <span className="text-gray-600">{m.role}</span>}
           </div>

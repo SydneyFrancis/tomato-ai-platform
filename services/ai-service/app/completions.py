@@ -1,384 +1,335 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import itertools
 import logging
 import time
-from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any, TypeVar
 
 import httpx
+import orjson
+import redis.asyncio as aioredis
 from fastapi import Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import ORJSONResponse, StreamingResponse
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-try:
-    from fastapi.responses import ORJSONResponse as JSONResponse
-except ImportError:
-    from fastapi.responses import JSONResponse
-
-try:
-    import orjson
-    _loads = orjson.loads
-except ImportError:
-    import json
-    _loads = json.loads
-
-import asyncio
-
-from . import guardrails, trace
-from .cache import SemanticCache
-from .config import PLATFORM_TENANT, RETRY_429_DEFAULT_WAIT, RETRY_429_MAX, RETRY_429_MAX_WAIT, TRACE_PREVIEW_CHARS
+from . import guardrails, sse, trace
+from .ab_router import assign_variant
+from .cache import CacheKey, SemanticCache
+from .config import (
+    PLATFORM_TENANT, POLICY_DEFAULT, RETRY_429_DEFAULT_WAIT, RETRY_429_MAX, RETRY_429_MAX_WAIT, TRACE_PREVIEW_CHARS,
+)
 from .json_validator import build_repair_messages, validate_json_output
+from .providers.openai_provider import OpenAIProvider
 from .routing import Router
 from .schemas import BudgetExceeded, build_provider_body, parse_chat_request
 from .tokens import count_messages
 
 log = logging.getLogger(__name__)
 
+T = TypeVar("T")
+
 HEADER_CACHE = "X-Tomato-Cache"
 HEADER_PROVIDER = "X-Tomato-Provider"
+CACHE_OFF = "off"
+CACHE_PROVIDER = "cache"
+PROVIDER_ERRORS = (httpx.HTTPStatusError, httpx.RequestError)
+# The provider is working and refused this one request, so its circuit breaker does not count it.
+REQUEST_REFUSED = {400, 404, 413, 422}
+CHAOS_PREFIX = "fail-provider="
+OUTPUT_REFUSAL = "I'm unable to provide that information."
 
 
 class _RateLimited(Exception):
     pass
 
 
-def _parse_retry_after(header: str | None) -> float:
-    if not header:
-        return RETRY_429_DEFAULT_WAIT
-    try:
-        return min(float(header), RETRY_429_MAX_WAIT)
-    except (ValueError, TypeError):
-        return RETRY_429_DEFAULT_WAIT
+@dataclass(frozen=True)
+class Call:
+    """One admitted request: what was asked, and what its trace says about it."""
+
+    req: dict[str, Any]
+    request_id: str
+    trace_id: str
+    tenant_id: int
+    policy: str
+    experiment_id: str | None
+    variant: str | None
+    started: float
+    cache_key: CacheKey | None
 
 
-async def _call_with_retry(
-    provider, body: dict, name: str, router: Router, request_id: str,
-) -> tuple[dict, float]:
-    total_elapsed = 0.0
-    for attempt in range(1 + RETRY_429_MAX):
-        start = time.monotonic()
-        try:
-            result = await provider.chat(body)
-            total_elapsed += (time.monotonic() - start) * 1000
-            return result, total_elapsed
-        except httpx.HTTPStatusError as exc:
-            total_elapsed += (time.monotonic() - start) * 1000
-            if exc.response.status_code != 429:
-                raise
-            router.record_rate_limit(name)
-            if attempt >= RETRY_429_MAX:
-                log.warning("provider %s 429 after %d retries for %s", name, attempt + 1, request_id)
-                raise _RateLimited() from exc
-            retry_after = exc.response.headers.get("Retry-After")
-            wait = _parse_retry_after(retry_after)
-            log.info("provider %s returned 429, waiting %.1fs for %s", name, wait, request_id)
-            await asyncio.sleep(wait)
-    raise _RateLimited()
+class CompletionService:
+    def __init__(
+        self, router: Router, cache: SemanticCache | None, rdb: aioredis.Redis,
+        db: async_sessionmaker, guardrails_enabled: bool,
+    ):
+        self._router = router
+        self._cache = cache
+        self._rdb = rdb
+        self._db = db
+        self._guardrails_enabled = guardrails_enabled
+        # asyncio keeps only weak references to tasks, so they are held here until they finish.
+        self._background: set[asyncio.Task] = set()
 
+    async def handle(self, request: Request) -> ORJSONResponse | StreamingResponse:
+        started = time.monotonic()
+        headers = request.headers
+        request_id = headers.get("X-Request-Id", "")
+        tenant_id = int(headers.get("X-Tomato-Tenant", PLATFORM_TENANT))
+        budget_header = headers.get("X-Tomato-Budget-Remaining-Tokens", "")
+        budget_remaining = int(budget_header) if budget_header.isdigit() else None
 
-async def handle_completions(
-    request: Request,
-    router: Router,
-    cache: SemanticCache | None,
-    redis_conn: Any,
-    db_sf: Any,
-    guardrails_enabled: bool,
-) -> JSONResponse | StreamingResponse:
-    request_id = request.headers.get("X-Request-Id", "")
-    trace_id = request.headers.get("X-Tomato-Trace-Id", "")
-    tenant_id = int(request.headers.get("X-Tomato-Tenant", PLATFORM_TENANT))
-    chaos = request.headers.get("X-Tomato-Chaos", "")
-    routing_policy = request.headers.get("X-Tomato-Routing-Policy", "default")
-    budget_str = request.headers.get("X-Tomato-Budget-Remaining-Tokens", "")
-    budget_remaining = int(budget_str) if budget_str.isdigit() else None
-    budget_policy = request.headers.get("X-Tomato-Budget-Policy", "soft")
-    chaos_fail = _parse_chaos(chaos)
+        req = parse_chat_request(orjson.loads(await request.body()))
+        experiment_id, variant, overrides = await assign_variant(self._db, tenant_id, request_id)
+        req["model"] = self._router.resolve_model(overrides.get("model") or req["model"])
 
-    raw = await request.body()
-    body = _loads(raw)
-    req = parse_chat_request(body)
-    req["model"] = router.resolve_model(req["model"])
+        blocked = False
+        if self._guardrails_enabled:
+            blocked = guardrails.check_blocked(req["messages"], await self._blocked_topics(tenant_id)) is not None
+            req["messages"] = guardrails.redact_messages(req["messages"])
 
-    from .ab_router import assign_variant
-    experiment_id, variant, ab_overrides = await assign_variant(db_sf, tenant_id, request_id)
-    if ab_overrides.get("model"):
-        req["model"] = router.resolve_model(ab_overrides["model"])
-    if ab_overrides.get("routing_policy"):
-        routing_policy = ab_overrides["routing_policy"]
-
-    if guardrails_enabled:
-        team_topics = await _get_blocked_topics(redis_conn, tenant_id)
-        blocked = guardrails.check_blocked(req["messages"], team_topics)
-        if blocked:
-            return _error(400, "blocked_topic", "Request blocked by content policy.")
-        req["messages"] = guardrails.redact_messages(req["messages"])
-
-    input_tokens = count_messages(req["messages"], req["model"])
-    if budget_remaining is not None and input_tokens >= budget_remaining:
-        return _error(429, "budget_tokens", "Input tokens exceed remaining team budget.")
-    if budget_remaining is not None:
-        budget_remaining = budget_remaining - input_tokens
-
-    if cache:
-        cached = await cache.get(req["model"], req["messages"], tenant_id)
-        if cached:
-            log.info("cache hit for %s (stream=%s)", request_id, req["stream"])
-            return JSONResponse(cached, headers={HEADER_CACHE: "hit", HEADER_PROVIDER: "cache"})
-
-    try:
-        provider_body = build_provider_body(req, budget_remaining, budget_policy)
-    except BudgetExceeded as exc:
-        return _error(429, "budget_tokens", str(exc))
-    candidates = await router.ordered_providers(req["model"], chaos_fail, routing_policy)
-    if not candidates:
-        return _error(502, "all_providers_failed", "No available providers.")
-
-    if req["stream"]:
-        return await _stream_response(
-            candidates, provider_body, router, cache, req, request_id, trace_id,
-            tenant_id, redis_conn, db_sf, experiment_id, variant,
+        use_cache = self._cache and tenant_id != PLATFORM_TENANT and headers.get(HEADER_CACHE) != CACHE_OFF
+        call = Call(
+            req=req, request_id=request_id, trace_id=headers.get("X-Tomato-Trace-Id", ""), tenant_id=tenant_id,
+            policy=overrides.get("routing_policy") or headers.get("X-Tomato-Routing-Policy", POLICY_DEFAULT),
+            experiment_id=experiment_id, variant=variant, started=started,
+            cache_key=CacheKey.of(req) if use_cache else None,
         )
-    return await _json_response(
-        candidates, provider_body, router, cache, req, request_id, trace_id,
-        tenant_id, redis_conn, db_sf, guardrails_enabled, experiment_id, variant,
-    )
+        if blocked:
+            return self._refuse(call, 400, "blocked_topic", "Request blocked by content policy.")
 
-
-async def _json_response(
-    candidates: list,
-    provider_body: dict,
-    router: Router,
-    cache: SemanticCache | None,
-    req: dict,
-    request_id: str,
-    trace_id: str,
-    tenant_id: int,
-    redis_conn: Any,
-    db_sf: Any,
-    guardrails_enabled: bool,
-    experiment_id: str | None = None,
-    variant: str | None = None,
-) -> JSONResponse:
-    json_schema = req.get("json_schema")
-    last_err = None
-    for name, provider in candidates:
+        if budget_remaining is not None:
+            budget_remaining -= count_messages(req["messages"], req["model"])
+            if budget_remaining <= 0:
+                return self._refuse(call, 429, "budget_tokens", "Input tokens exceed remaining team budget.")
         try:
-            result, elapsed = await _call_with_retry(provider, provider_body, name, router, request_id)
-            router.record_success(name)
-            log.info("provider %s responded in %.0fms for %s", name, elapsed, request_id)
+            provider_body = build_provider_body(req, budget_remaining, headers.get("X-Tomato-Budget-Policy", "soft"))
+        except BudgetExceeded as exc:
+            return self._refuse(call, 429, "budget_tokens", str(exc))
 
-            if guardrails_enabled:
-                _redact_response(result)
-                content_check = _first_content(result)
-                if content_check and guardrails.check_output(content_check):
-                    log.warning("output guardrail triggered for %s", request_id)
-                    _replace_content(result, "I'm unable to provide that information.")
+        if call.cache_key and (answer := await self._cache.get(call.cache_key, tenant_id)):
+            return self._cached_response(call, answer)
 
-            if json_schema:
-                content = _first_content(result)
-                if content is not None:
-                    errors = validate_json_output(content, json_schema)
-                    if errors:
-                        log.info("json validation failed for %s, attempting repair: %s", request_id, errors[:3])
-                        repair_msgs = build_repair_messages(req["messages"], content, errors, json_schema)
-                        repair_body = dict(provider_body, messages=repair_msgs)
-                        try:
-                            start2 = time.monotonic()
-                            result = await provider.chat(repair_body)
-                            elapsed += (time.monotonic() - start2) * 1000
-                            if guardrails_enabled:
-                                _redact_response(result)
-                            content2 = _first_content(result)
-                            if content2 is not None:
-                                errors2 = validate_json_output(content2, json_schema)
-                                if errors2:
-                                    log.warning("repair retry also failed validation for %s: %s", request_id, errors2[:3])
-                        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-                            log.warning("repair retry failed for %s: %s", request_id, exc)
+        chaos_fail = _parse_chaos(headers.get("X-Tomato-Chaos", ""))
+        respond = self._stream_response if req["stream"] else self._json_response
+        for position, (name, provider) in enumerate(self._router.ordered_providers(req["model"], call.policy)):
+            if name == chaos_fail or not await self._router.may_call(name):
+                continue
+            breaker = self._router.breakers[name]
+            try:
+                return await respond(call, name, provider, provider_body, fallback=position > 0)
+            except _RateLimited:
+                log.warning("provider %s rate-limited for %s after retry", name, request_id)
+            except PROVIDER_ERRORS as exc:
+                if not (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in REQUEST_REFUSED):
+                    await breaker.record_failure()
+                log.warning("provider %s failed for %s: %s", name, request_id, exc)
+        return self._refuse(call, 502, "all_providers_failed", "Every candidate provider failed or is unavailable.")
 
-            if cache:
-                asyncio.ensure_future(cache.put(req["model"], req["messages"], result, tenant_id))
+    # Answers
 
-            trace_event = {
-                "request_id": request_id, "trace_id": trace_id,
-                "tenant_id": tenant_id,
-                "provider": name, "model": result.get("model", req["model"]),
-                "status": 200, "latency_ms": elapsed,
-                "prompt_tokens": _usage(result, "prompt_tokens"),
-                "completion_tokens": _usage(result, "completion_tokens"),
-                "prompt_preview": _prompt_preview(req["messages"]),
-                "response_preview": _response_preview(result),
-                "experiment_id": experiment_id, "variant": variant,
-            }
-            trace.emit_bg(redis_conn, trace_event)
-            return JSONResponse(result, headers={HEADER_PROVIDER: name})
-        except _RateLimited:
-            router.record_rate_limit(name)
-            log.warning("provider %s rate-limited for %s after retry", name, request_id)
-            continue
-        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-            router.record_failure(name)
-            last_err = exc
-            log.warning("provider %s failed for %s: %s", name, request_id, exc)
-            continue
+    def _cached_response(self, call: Call, answer: dict) -> ORJSONResponse | StreamingResponse:
+        log.info("cache hit for %s (stream=%s)", call.request_id, call.req["stream"])
+        self._trace(call, provider=CACHE_PROVIDER, answer=answer, cache_hit=True)
+        headers = {HEADER_CACHE: "hit", HEADER_PROVIDER: CACHE_PROVIDER}
+        if call.req["stream"]:
+            return StreamingResponse(iter(sse.replay(answer)), media_type=sse.MEDIA_TYPE, headers=headers)
+        return ORJSONResponse(answer, headers=headers)
 
-    log.error("all providers failed for %s: %s", request_id, last_err)
-    return _error(502, "all_providers_failed", "Every candidate provider failed.")
+    async def _json_response(
+        self, call: Call, name: str, provider: OpenAIProvider, body: dict, *, fallback: bool,
+    ) -> ORJSONResponse:
+        answer = await self._with_429_retry(name, call, lambda: provider.chat(body))
+        await self._router.breakers[name].record_success()
 
+        if self._guardrails_enabled:
+            _redact_response(answer)
+            content = _first_content(answer)
+            if content and guardrails.check_output(content):
+                log.warning("output guardrail triggered for %s", call.request_id)
+                _replace_content(answer, OUTPUT_REFUSAL)
+        if call.req["json_schema"]:
+            answer = await self._repair_json(call, provider, body, answer)
 
-async def _stream_response(
-    candidates: list,
-    provider_body: dict,
-    router: Router,
-    cache: SemanticCache | None,
-    req: dict,
-    request_id: str,
-    trace_id: str,
-    tenant_id: int,
-    redis_conn: Any,
-    db_sf: Any,
-    experiment_id: str | None = None,
-    variant: str | None = None,
-) -> StreamingResponse:
-    last_err = None
-    for name, provider in candidates:
+        self._save_to_cache(call, answer)
+        self._trace(call, provider=name, answer=answer, fallback=fallback)
+        return ORJSONResponse(answer, headers={HEADER_PROVIDER: name})
+
+    async def _stream_response(
+        self, call: Call, name: str, provider: OpenAIProvider, body: dict, *, fallback: bool,
+    ) -> StreamingResponse:
+        # Nothing is sent to the client before the first chunk, so until then another provider can take over.
+        first, rest = await self._with_429_retry(name, call, lambda: _open_stream(provider, body))
+        return StreamingResponse(
+            self._relay(call, name, first, rest, fallback=fallback),
+            media_type=sse.MEDIA_TYPE,
+            headers={HEADER_PROVIDER: name, "X-Accel-Buffering": "no"},
+        )
+
+    async def _relay(
+        self, call: Call, name: str, first: bytes, rest: AsyncIterator[bytes], *, fallback: bool,
+    ) -> AsyncIterator[bytes]:
+        chunks = [first]
+        complete, status = False, 200
         try:
-            stream = provider.chat_stream(provider_body)
-            start = time.monotonic()
+            yield first
+            async for chunk in rest:
+                chunks.append(chunk)
+                yield chunk
+            complete = True
+        except PROVIDER_ERRORS as exc:
+            status = 500
+            log.warning("stream from %s broke: %s", name, exc)
+        finally:
+            # Also reached when the client goes away, where complete is still False: half an answer is not cached.
+            answer = sse.collect(chunks, call.req["model"])
+            if self._guardrails_enabled:
+                _redact_response(answer)
+            if complete:
+                self._save_to_cache(call, answer)
+            self._trace(call, provider=name, answer=answer, status=status, fallback=fallback)
+            self._run(self._after_stream(name, rest, failed=status != 200))
 
-            async def _relay(s=stream, pname=name, t0=start):
-                collected = []
-                stream_status = 200
-                try:
-                    async for chunk in s:
-                        collected.append(chunk)
-                        yield chunk
-                    router.record_success(pname)
-                except Exception as exc:
-                    stream_status = 500
-                    router.record_failure(pname)
-                    log.warning("stream from %s broke: %s", pname, exc)
-                finally:
-                    elapsed = (time.monotonic() - t0) * 1000
-                    resp_text = _extract_stream_content(collected)
-                    if cache and resp_text and stream_status == 200:
-                        agg = {"choices": [{"message": {"role": "assistant", "content": resp_text}, "index": 0, "finish_reason": "stop"}], "model": req["model"]}
-                        asyncio.ensure_future(cache.put(req["model"], req["messages"], agg, tenant_id))
-                    trace_event = {
-                        "request_id": request_id, "trace_id": trace_id,
-                        "tenant_id": tenant_id,
-                        "provider": pname, "model": req["model"],
-                        "status": stream_status, "latency_ms": elapsed,
-                        "prompt_tokens": 0, "completion_tokens": 0,
-                        "prompt_preview": _prompt_preview(req["messages"]),
-                        "response_preview": resp_text[:TRACE_PREVIEW_CHARS] if resp_text else "",
-                        "experiment_id": experiment_id, "variant": variant,
-                    }
-                    trace.emit_bg(redis_conn, trace_event)
+    async def _after_stream(self, name: str, stream: AsyncIterator[bytes], *, failed: bool) -> None:
+        with contextlib.suppress(Exception):
+            await stream.aclose()
+        breaker = self._router.breakers[name]
+        await (breaker.record_failure() if failed else breaker.record_success())
 
-            return StreamingResponse(
-                _relay(),
-                media_type="text/event-stream",
-                headers={HEADER_PROVIDER: name, "X-Accel-Buffering": "no"},
-            )
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 429:
-                router.record_rate_limit(name)
-                log.warning("provider %s stream rate-limited for %s", name, request_id)
-            else:
-                router.record_failure(name)
-            last_err = exc
-            log.warning("provider %s stream failed for %s: %s", name, request_id, exc)
-            continue
-        except httpx.RequestError as exc:
-            router.record_failure(name)
-            last_err = exc
-            log.warning("provider %s stream failed for %s: %s", name, request_id, exc)
-            continue
+    def _refuse(self, call: Call, status: int, code: str, message: str) -> ORJSONResponse:
+        self._trace(call, status=status, error_code=code)
+        return ORJSONResponse({"error": {"message": message, "type": "error", "code": code}}, status_code=status)
 
-    log.error("all providers stream failed for %s: %s", request_id, last_err)
-    return _error(502, "all_providers_failed", "Every candidate provider failed.")
+    # Steps
+
+    async def _with_429_retry(self, name: str, call: Call, send: Callable[[], Awaitable[T]]) -> T:
+        """Call the provider, waiting out up to RETRY_429_MAX 429s."""
+        for attempt in itertools.count(1):
+            try:
+                return await send()
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 429:
+                    raise
+                await self._router.breakers[name].record_rate_limit()
+                if attempt > RETRY_429_MAX:
+                    raise _RateLimited from exc
+                wait = _parse_retry_after(exc.response.headers.get("Retry-After"))
+                log.info("provider %s returned 429, waiting %.1fs for %s", name, wait, call.request_id)
+                await asyncio.sleep(wait)
+        raise AssertionError("unreachable")
+
+    async def _repair_json(self, call: Call, provider: OpenAIProvider, body: dict, answer: dict) -> dict:
+        """Ask once more when the answer does not match the JSON schema."""
+        schema = call.req["json_schema"]
+        errors = _schema_errors(answer, schema)
+        if not errors:
+            return answer
+        log.info("json validation failed for %s, attempting repair: %s", call.request_id, errors[:3])
+        messages = build_repair_messages(call.req["messages"], _first_content(answer), errors, schema)
+        try:
+            repaired = await provider.chat({**body, "messages": messages})
+        except PROVIDER_ERRORS as exc:
+            log.warning("repair retry failed for %s: %s", call.request_id, exc)
+            return answer
+        if self._guardrails_enabled:
+            _redact_response(repaired)
+        if errors := _schema_errors(repaired, schema):
+            log.warning("repair retry also failed validation for %s: %s", call.request_id, errors[:3])
+        return repaired
+
+    async def _blocked_topics(self, tenant_id: int) -> list[str] | None:
+        try:
+            raw = await self._rdb.hget(f"tenant:{tenant_id}", "blocked_topics")
+            return orjson.loads(raw) if raw else None
+        except Exception:
+            log.exception("could not read the blocked topics of tenant %s", tenant_id)
+            return None
+
+    # After the response
+
+    def _run(self, work: Any) -> None:
+        task = asyncio.get_running_loop().create_task(work)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    def _save_to_cache(self, call: Call, answer: dict) -> None:
+        if call.cache_key and not (call.req["json_schema"] and _schema_errors(answer, call.req["json_schema"])):
+            self._run(self._cache.put(call.cache_key, answer, call.tenant_id))
+
+    def _trace(
+        self, call: Call, *, provider: str = "", answer: dict | None = None, status: int = 200,
+        error_code: str = "", cache_hit: bool = False, fallback: bool = False,
+    ) -> None:
+        answer = answer or {}
+        usage = answer.get("usage") or {}
+        self._run(trace.emit(self._rdb, {
+            "request_id": call.request_id, "trace_id": call.trace_id, "tenant_id": call.tenant_id,
+            "ts": time.time(), "provider": provider, "model": answer.get("model") or call.req["model"],
+            "policy": call.policy, "status": status, "error_code": error_code,
+            "latency_ms": (time.monotonic() - call.started) * 1000,
+            "prompt_tokens": usage.get("prompt_tokens", 0), "completion_tokens": usage.get("completion_tokens", 0),
+            "stream": bool(call.req["stream"]), "cache_hit": cache_hit, "fallback": fallback,
+            "prompt_preview": _prompt_preview(call.req["messages"]),
+            "response_preview": (_first_content(answer) or "")[:TRACE_PREVIEW_CHARS],
+            "experiment_id": call.experiment_id, "variant": call.variant,
+        }))
 
 
-def _first_content(result: dict) -> str | None:
-    choices = result.get("choices", [])
-    if choices:
-        return choices[0].get("message", {}).get("content")
+async def _open_stream(provider: OpenAIProvider, body: dict) -> tuple[bytes, AsyncIterator[bytes]]:
+    """Wait for the first chunk, which is when a provider's error shows."""
+    stream = provider.chat_stream(body)
+    try:
+        return await anext(stream), stream
+    except StopAsyncIteration:
+        raise httpx.RemoteProtocolError("the stream was empty") from None
+
+
+def _parse_retry_after(header: str | None) -> float:
+    try:
+        return min(float(header or RETRY_429_DEFAULT_WAIT), RETRY_429_MAX_WAIT)
+    except ValueError:
+        return RETRY_429_DEFAULT_WAIT
+
+
+def _parse_chaos(header: str) -> str | None:
+    for part in map(str.strip, header.split(",")):
+        if part.startswith(CHAOS_PREFIX):
+            return part.removeprefix(CHAOS_PREFIX).strip()
     return None
 
 
-def _redact_response(result: dict) -> None:
-    for choice in result.get("choices", []):
+def _first_content(answer: dict) -> str | None:
+    choices = answer.get("choices") or [{}]
+    return choices[0].get("message", {}).get("content")
+
+
+def _schema_errors(answer: dict, schema: dict) -> list[str]:
+    content = _first_content(answer)
+    return [] if content is None else validate_json_output(content, schema)
+
+
+def _redact_response(answer: dict) -> None:
+    for choice in answer.get("choices", []):
         msg = choice.get("message", {})
-        content = msg.get("content")
-        if isinstance(content, str):
-            msg["content"] = guardrails.redact_pii(content)
+        if isinstance(msg.get("content"), str):
+            msg["content"] = guardrails.redact_pii(msg["content"])
 
 
-def _replace_content(result: dict, replacement: str) -> None:
-    for choice in result.get("choices", []):
+def _replace_content(answer: dict, replacement: str) -> None:
+    for choice in answer.get("choices", []):
         msg = choice.get("message", {})
         if "content" in msg:
             msg["content"] = replacement
 
 
-async def _get_blocked_topics(redis_conn: Any, tenant_id: int) -> list[str] | None:
-    if not redis_conn or tenant_id == PLATFORM_TENANT:
-        return None
-    try:
-        raw = await redis_conn.hget(f"tenant:{tenant_id}", "blocked_topics")
-        return _loads(raw) if raw else None
-    except Exception:
-        return None
-
-
-def _parse_chaos(header: str) -> str | None:
-    if not header:
-        return None
-    for part in header.split(","):
-        part = part.strip()
-        if part.startswith("fail-provider="):
-            return part.split("=", 1)[1].strip()
-    return None
-
-
 def _prompt_preview(messages: list[dict]) -> str:
+    """The start of the last user message that is plain text."""
     for msg in reversed(messages):
-        if msg.get("role") == "user":
-            content = msg.get("content", "")
-            if isinstance(content, str):
-                return content[:TRACE_PREVIEW_CHARS]
+        content = msg.get("content", "")
+        if msg.get("role") == "user" and isinstance(content, str):
+            return content[:TRACE_PREVIEW_CHARS]
     return ""
-
-
-def _response_preview(result: dict) -> str:
-    content = _first_content(result)
-    if content:
-        return content[:TRACE_PREVIEW_CHARS]
-    return ""
-
-
-def _extract_stream_content(chunks: list[bytes]) -> str:
-    parts = []
-    for raw in chunks:
-        line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
-        for segment in line.split("\n"):
-            if segment.startswith("data: ") and segment != "data: [DONE]":
-                try:
-                    obj = _loads(segment[6:])
-                    delta = obj.get("choices", [{}])[0].get("delta", {})
-                    c = delta.get("content", "")
-                    if c:
-                        parts.append(c)
-                except Exception:
-                    pass
-    return "".join(parts)
-
-
-def _usage(result: dict, key: str) -> int:
-    return result.get("usage", {}).get(key, 0)
-
-
-def _error(status: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse(
-        {"error": {"message": message, "type": "error", "code": code}},
-        status_code=status,
-    )

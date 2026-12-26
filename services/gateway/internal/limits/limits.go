@@ -27,6 +27,8 @@ const (
 	apiKeyPrefix   = "apikey:"
 	budgetPrefix   = "bud:"
 	secondsPerSlot = 60
+	// Entries kept in usage.events while platform is down.
+	usageStreamLen = 100_000
 )
 
 //go:embed admit.lua
@@ -84,17 +86,13 @@ func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time) (Decis
 		return Decision{}, fmt.Errorf("admit: tenant_id is not a number: %w", err)
 	}
 	remaining, _ := strconv.ParseInt(reply[3], 10, 64)
-	budgetPolicy := reply[5]
-	if budgetPolicy == "" {
-		budgetPolicy = "soft"
-	}
 	d := Decision{
 		Outcome:         reply[0],
 		KeyID:           reply[1],
 		TenantID:        tenantID,
 		RemainingTokens: remaining,
 		RoutingPolicy:   reply[4],
-		BudgetPolicy:    budgetPolicy,
+		BudgetPolicy:    reply[5],
 	}
 	if d.Outcome == OutcomeRateLimit {
 		d.RetryAfter = secondsPerSlot - int(now.Unix()%secondsPerSlot)
@@ -102,15 +100,24 @@ func (l *Limits) Admit(ctx context.Context, apiKey string, now time.Time) (Decis
 	return d, nil
 }
 
-// Settle adds real usage to the team's budget and returns the charged cost
-// in micro-INR.
-func (l *Limits) Settle(ctx context.Context, tenantID int64, model string, promptTokens, completionTokens int64) (int64, error) {
-	cost, err := settleScript.Run(ctx, l.rdb, []string{budgetPrefix + strconv.FormatInt(tenantID, 10)},
-		model, promptTokens, completionTokens, tenantID).Int64()
+// Usage is what one answered request consumed.
+type Usage struct {
+	TenantID         int64
+	KeyID            string
+	RequestID        string
+	Model            string
+	PromptTokens     int64
+	CompletionTokens int64
+}
+
+// Settle adds real usage to the team's budget and to the ledger stream.
+func (l *Limits) Settle(ctx context.Context, u Usage) error {
+	err := settleScript.Run(ctx, l.rdb, []string{budgetPrefix + strconv.FormatInt(u.TenantID, 10)},
+		u.Model, u.PromptTokens, u.CompletionTokens, u.TenantID, u.RequestID, u.KeyID, usageStreamLen).Err()
 	if err != nil {
-		return 0, fmt.Errorf("settle: %w", err)
+		return fmt.Errorf("settle: %w", err)
 	}
-	return cost, nil
+	return nil
 }
 
 // Ping reports whether Redis is reachable.

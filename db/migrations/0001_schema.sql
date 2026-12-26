@@ -89,7 +89,7 @@ CREATE TABLE model_prices (                             -- one price list for th
   updated_at       timestamptz NOT NULL DEFAULT now()
 );
 
--- Every charge, refund and reset. Redis holds the live counter; this can rebuild it.
+-- The ledger: every charge, refund and reset. The live counter that the gateway checks is in Redis.
 CREATE TABLE usage_events (
   tenant_id    bigint      NOT NULL REFERENCES tenants CHECK (tenant_id > 0),
   request_id   text        NOT NULL,
@@ -206,7 +206,7 @@ CREATE TABLE eval_results (
 
 -- ---------------------------------------------------------------- logs
 
-CREATE TABLE request_traces (                           -- kept 30 days; no prompts, replies or keys
+CREATE TABLE request_traces (                           -- no prompts, replies or keys; nothing deletes old rows yet
   tenant_id         bigint      NOT NULL REFERENCES tenants,  -- 0: unknown API key
   stream_id         text        NOT NULL,               -- Redis stream entry, so re-reading adds nothing
   request_id        text        NOT NULL,
@@ -229,7 +229,7 @@ CREATE TABLE request_traces (                           -- kept 30 days; no prom
 );
 CREATE INDEX ON request_traces (tenant_id, created_at DESC);
 CREATE INDEX ON request_traces (trace_id) WHERE trace_id != '';
-CREATE INDEX ON request_traces USING brin (created_at); -- for the 30-day clean-up
+CREATE INDEX ON request_traces USING brin (created_at); -- for a clean-up by age
 
 CREATE TABLE audit_events (
   tenant_id  bigint      NOT NULL REFERENCES tenants,
@@ -271,9 +271,8 @@ CREATE TABLE mock_orders (
 
 -- ---------------------------------------------------------------- vectors
 
--- Semantic cache. context_hash covers everything that must match exactly: model, parameters, system prompt,
--- earlier messages, embedding model, and every number and id in the last message, so "order 1001" can never
--- answer "order 1002". Only the wording of the last message is compared by meaning.
+-- Semantic cache. context_hash covers what must match exactly: model, parameters, tools, earlier messages and
+-- every meaningful word of the last message. Only its wording is compared by similarity.
 -- No approximate index: a search touches one context of one tenant, so an exact scan is fast and misses nothing.
 CREATE TABLE cache_entries (
   tenant_id    bigint      NOT NULL REFERENCES tenants CHECK (tenant_id > 0),
@@ -331,8 +330,9 @@ ALTER ROLE tomato_readonly SET default_transaction_read_only = on;
 
 -- ---------------------------------------------------------------- demo seed data
 
-INSERT INTO tenants (tenant_id, name) VALUES (1, 'Demo team');
-INSERT INTO users (user_id, email, name) VALUES (1, 'demo@tomato.example', 'Demo User');
+-- Both get number 1 from their sequence, so the next team and user continue from 2.
+INSERT INTO tenants (name) VALUES ('Demo team');
+INSERT INTO users (email) VALUES ('demo@tomato.example');
 INSERT INTO tenant_members (tenant_id, user_id, role) VALUES (1, 1, 'owner');
 
 INSERT INTO prompts (tenant_id, prompt_id, name) VALUES

@@ -1,73 +1,69 @@
 import { useEffect, useState } from "react";
 import { api, Prompt, PromptVersion } from "../api";
+import { DARK_BUTTON, ErrorText, FORM_CARD, INPUT, PRIMARY_BUTTON, useAction } from "../components/ui";
 import { useSession } from "../session";
+
+const NEW_PROMPT = { prompt_id: "", name: "", template: "" };
 
 export default function Prompts() {
   const canWrite = useSession().can("write");
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({ prompt_id: "", name: "", template: "" });
+  const [form, setForm] = useState(NEW_PROMPT);
   const [editing, setEditing] = useState<string | null>(null);
   const [editTpl, setEditTpl] = useState("");
   const [versions, setVersions] = useState<Record<string, PromptVersion[]>>({});
   const [showVersions, setShowVersions] = useState<string | null>(null);
-  const [err, setErr] = useState("");
+  const { err, run } = useAction();
 
-  const load = () => api.listPrompts().then(setPrompts).catch((e) => setErr(e.message));
-  useEffect(() => { load(); }, []);
-
-  const create = async () => {
-    try {
-      await api.createPrompt(form);
-      setShowCreate(false);
-      setForm({ prompt_id: "", name: "", template: "" });
-      load();
-    } catch (e: any) { setErr(e.message); }
-  };
-
-  const update = async (id: string) => {
-    try {
-      await api.updatePrompt(id, editTpl);
-      setEditing(null);
-      load();
-    } catch (e: any) { setErr(e.message); }
-  };
-
+  const load = async () => setPrompts(await api.listPrompts());
   const loadVersions = async (id: string) => {
-    if (showVersions === id) { setShowVersions(null); return; }
-    try {
-      const vs = await api.listPromptVersions(id);
-      setVersions((prev) => ({ ...prev, [id]: vs }));
-      setShowVersions(id);
-    } catch (e: any) { setErr(e.message); }
+    const history = await api.listPromptVersions(id);
+    setVersions((prev) => ({ ...prev, [id]: history }));
   };
+  useEffect(() => { run(load); }, []);
 
-  const promote = async (id: string, version: number) => {
-    try {
-      await api.promotePrompt(id, version);
-      load();
-      const vs = await api.listPromptVersions(id);
-      setVersions((prev) => ({ ...prev, [id]: vs }));
-    } catch (e: any) { setErr(e.message); }
-  };
+  const create = () => run(async () => {
+    await api.createPrompt(form);
+    setShowCreate(false);
+    setForm(NEW_PROMPT);
+    await load();
+  });
+
+  const update = (id: string) => run(async () => {
+    await api.updatePrompt(id, editTpl);
+    setEditing(null);
+    await Promise.all([load(), showVersions === id && loadVersions(id)]);
+  });
+
+  const toggleVersions = (id: string) => run(async () => {
+    if (showVersions === id) { setShowVersions(null); return; }
+    await loadVersions(id);
+    setShowVersions(id);
+  });
+
+  const promote = (id: string, version: number) => run(async () => {
+    await api.promotePrompt(id, version);
+    await Promise.all([load(), loadVersions(id)]);
+  });
 
   return (
     <div>
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-xl font-semibold">Prompt registry</h2>
-        {canWrite && <button onClick={() => setShowCreate(!showCreate)} className="px-4 py-2 bg-tomato-500 text-white rounded-lg text-sm hover:bg-tomato-600">New prompt</button>}
+        {canWrite && <button onClick={() => setShowCreate(!showCreate)} className={PRIMARY_BUTTON}>New prompt</button>}
       </div>
-      {err && <p className="text-red-600 mb-4">{err}</p>}
+      <ErrorText>{err}</ErrorText>
 
       {showCreate && (
-        <div className="bg-white border rounded-lg p-4 mb-4 space-y-3">
+        <div className={FORM_CARD}>
           <div className="flex gap-3">
-            <input placeholder="Prompt ID" value={form.prompt_id} onChange={(e) => setForm({ ...form, prompt_id: e.target.value })} className="border rounded px-3 py-2 text-sm flex-1" />
-            <input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="border rounded px-3 py-2 text-sm flex-1" />
+            <input placeholder="Prompt ID" value={form.prompt_id} onChange={(e) => setForm({ ...form, prompt_id: e.target.value })} className={`${INPUT} flex-1`} />
+            <input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={`${INPUT} flex-1`} />
           </div>
           <textarea placeholder="Template (use {{var}} for variables)" value={form.template} onChange={(e) => setForm({ ...form, template: e.target.value })}
-            className="border rounded px-3 py-2 text-sm w-full h-24 font-mono" />
-          <button onClick={create} className="px-4 py-2 bg-gray-900 text-white rounded text-sm">Create</button>
+            className={`${INPUT} w-full h-24 font-mono`} />
+          <button onClick={create} className={DARK_BUTTON}>Create</button>
         </div>
       )}
 
@@ -82,7 +78,7 @@ export default function Prompts() {
                 <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded ml-1">latest: v{p.latest_version}</span>
               </div>
               <div className="flex gap-2">
-                <button onClick={() => loadVersions(p.prompt_id)} className="text-sm text-gray-500 hover:underline">
+                <button onClick={() => toggleVersions(p.prompt_id)} className="text-sm text-gray-500 hover:underline">
                   {showVersions === p.prompt_id ? "Hide versions" : "Versions"}
                 </button>
                 {canWrite && <button
@@ -96,7 +92,7 @@ export default function Prompts() {
 
             {editing === p.prompt_id && (
               <div className="space-y-2 mb-3">
-                <textarea value={editTpl} onChange={(e) => setEditTpl(e.target.value)} className="border rounded px-3 py-2 text-sm w-full h-24 font-mono" />
+                <textarea value={editTpl} onChange={(e) => setEditTpl(e.target.value)} className={`${INPUT} w-full h-24 font-mono`} />
                 <button onClick={() => update(p.prompt_id)} className="px-3 py-1 bg-gray-900 text-white rounded text-sm">Save as v{p.latest_version + 1}</button>
               </div>
             )}

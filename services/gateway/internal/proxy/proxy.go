@@ -5,6 +5,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -56,7 +58,11 @@ const (
 	cacheHitValue         = "hit"
 )
 
-var copiedResponseHeaders = []string{"Content-Type", "Cache-Control", "Retry-After"}
+var (
+	reqSeq                atomic.Uint64
+	copiedRequestHeaders  = []string{"Accept", headerChaos, headerTraceID, headerCache}
+	copiedResponseHeaders = []string{"Content-Type", "Cache-Control", "Retry-After"}
+)
 
 var rejections = map[string]struct {
 	status  int
@@ -73,7 +79,7 @@ var rejections = map[string]struct {
 // Limiter is what the handler needs from the budget store.
 type Limiter interface {
 	Admit(ctx context.Context, apiKey string, now time.Time) (limits.Decision, error)
-	Settle(ctx context.Context, tenantID int64, model string, promptTokens, completionTokens int64) (int64, error)
+	Settle(ctx context.Context, usage limits.Usage) error
 }
 
 // Upstream sends a request to ai-service.
@@ -86,8 +92,9 @@ type TraceSink interface {
 	Emit(ev trace.Event)
 }
 
-// Deps are the handler's injected collaborators. RunAsync runs budget
-// settlement off the request path; the caller waits for it before exiting.
+// Deps are the handler's injected collaborators. A nil Log discards. RunAsync
+// runs budget settlement off the request path; the caller waits for it before
+// exiting.
 type Deps struct {
 	Limiter  Limiter
 	Upstream Upstream
@@ -98,21 +105,16 @@ type Deps struct {
 
 // Handler serves POST /v1/chat/completions.
 type Handler struct {
-	cfg      config.Config
-	limiter  Limiter
-	upstream Upstream
-	traces   TraceSink
-	log      *slog.Logger
-	runAsync func(func())
+	cfg config.Config
+	Deps
 }
 
 // New builds the handler from its dependencies.
 func New(cfg config.Config, deps Deps) *Handler {
-	log := deps.Log
-	if log == nil {
-		log = slog.New(slog.DiscardHandler)
+	if deps.Log == nil {
+		deps.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Handler{cfg: cfg, limiter: deps.Limiter, upstream: deps.Upstream, traces: deps.Traces, log: log, runAsync: deps.RunAsync}
+	return &Handler{cfg: cfg, Deps: deps}
 }
 
 // NewUpstreamClient is the production Upstream: a pooled HTTP client.
@@ -160,9 +162,9 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Stream = req.Stream
 
-	decision, err := h.limiter.Admit(r.Context(), apiKey, start)
+	decision, err := h.Limiter.Admit(r.Context(), apiKey, start)
 	if err != nil {
-		h.log.Error("admission failed, failing closed", "request_id", requestID, "error", err)
+		h.Log.Error("admission failed, failing closed", "request_id", requestID, "error", err)
 		h.reject(w, ev, start, http.StatusServiceUnavailable, "limits_unavailable", "Limits service unavailable, please retry.")
 		return
 	}
@@ -198,12 +200,12 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(headerGatewayMs, strconv.FormatFloat(ev.GatewayMS, 'f', 2, 64))
 
 	upstreamStart := time.Now()
-	resp, err := h.upstream.Do(upReq)
+	resp, err := h.Upstream.Do(upReq)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
 		}
-		h.log.Warn("ai-service request failed", "request_id", requestID, "error", err)
+		h.Log.Warn("ai-service request failed", "request_id", requestID, "error", err)
 		h.reject(w, ev, start, http.StatusBadGateway, "upstream_unavailable", "ai-service is unavailable.")
 		return
 	}
@@ -213,7 +215,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	cacheHit := resp.Header.Get(headerCache) == cacheHitValue
 	result, err := h.relay(w, resp, req)
 	if err != nil {
-		h.log.Info("response relay ended early", "request_id", requestID, "error", err)
+		h.Log.Info("response relay ended early", "request_id", requestID, "error", err)
 	}
 	metrics.Upstream.Observe(time.Since(upstreamStart).Seconds())
 	code := codeOK
@@ -223,13 +225,16 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	metrics.Requests.WithLabelValues(strconv.Itoa(resp.StatusCode), code).Inc()
 
 	if resp.StatusCode == http.StatusOK && !cacheHit && result.Usage != nil {
-		tenantID := decision.TenantID
-		h.runAsync(func() {
+		usage := limits.Usage{
+			TenantID: decision.TenantID, KeyID: decision.KeyID, RequestID: requestID, Model: result.Model,
+			PromptTokens: result.Usage.PromptTokens, CompletionTokens: result.Usage.CompletionTokens,
+		}
+		h.RunAsync(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
 			defer cancel()
-			if _, err := h.limiter.Settle(ctx, tenantID, result.Model, result.Usage.PromptTokens, result.Usage.CompletionTokens); err != nil {
+			if err := h.Limiter.Settle(ctx, usage); err != nil {
 				metrics.SettleErrors.Inc()
-				h.log.Error("settlement failed", "request_id", requestID, "error", err)
+				h.Log.Error("settlement failed", "request_id", requestID, "error", err)
 			}
 		})
 	}
@@ -261,21 +266,16 @@ func (h *Handler) reject(w http.ResponseWriter, ev trace.Event, start time.Time,
 	apierr.Write(w, status, code, message)
 	metrics.Requests.WithLabelValues(strconv.Itoa(status), code).Inc()
 	ev.Status, ev.ErrorCode, ev.LatencyMS = status, code, millis(time.Since(start))
-	h.traces.Emit(ev)
+	h.Traces.Emit(ev)
 }
 
 func (h *Handler) setUpstreamHeaders(upReq, r *http.Request, requestID string, d limits.Decision) {
 	upReq.Header.Set("Content-Type", "application/json")
-	if accept := r.Header.Get("Accept"); accept != "" {
-		upReq.Header.Set("Accept", accept)
-	}
-	if chaos := r.Header.Get(headerChaos); chaos != "" {
-		upReq.Header.Set(headerChaos, chaos)
+	for _, name := range copiedRequestHeaders {
+		setIfPresent(upReq.Header, name, r.Header.Get(name))
 	}
 	if h.cfg.TestHooks {
-		if script := r.Header.Get(headerMockScript); script != "" {
-			upReq.Header.Set(headerMockScript, script)
-		}
+		setIfPresent(upReq.Header, headerMockScript, r.Header.Get(headerMockScript))
 	}
 	upReq.Header.Set(headerInternal, h.cfg.InternalToken)
 	upReq.Header.Set(headerTenant, strconv.FormatInt(d.TenantID, 10))
@@ -284,14 +284,13 @@ func (h *Handler) setUpstreamHeaders(upReq, r *http.Request, requestID string, d
 	if d.RemainingTokens > 0 {
 		upReq.Header.Set(headerBudgetRemaining, strconv.FormatInt(d.RemainingTokens, 10))
 	}
-	if d.BudgetPolicy != "" {
-		upReq.Header.Set(headerBudgetPolicy, d.BudgetPolicy)
-	}
-	if d.RoutingPolicy != "" {
-		upReq.Header.Set(headerRoutingPolicy, d.RoutingPolicy)
-	}
-	if traceID := r.Header.Get(headerTraceID); traceID != "" {
-		upReq.Header.Set(headerTraceID, traceID)
+	setIfPresent(upReq.Header, headerBudgetPolicy, d.BudgetPolicy)
+	setIfPresent(upReq.Header, headerRoutingPolicy, d.RoutingPolicy)
+}
+
+func setIfPresent(dst http.Header, name, value string) {
+	if value != "" {
+		dst.Set(name, value)
 	}
 }
 
@@ -308,15 +307,7 @@ func copyResponseHeaders(dst, src http.Header) {
 }
 
 func relayed(name string) bool {
-	if strings.HasPrefix(name, tomatoPrefix) {
-		return true
-	}
-	for _, h := range copiedResponseHeaders {
-		if name == h {
-			return true
-		}
-	}
-	return false
+	return strings.HasPrefix(name, tomatoPrefix) || slices.Contains(copiedResponseHeaders, name)
 }
 
 func bearerToken(header string) string {
@@ -326,28 +317,10 @@ func bearerToken(header string) string {
 	return strings.TrimSpace(header[len(bearerPrefix):])
 }
 
-var reqSeq atomic.Uint64
-
 func newRequestID() string {
-	seq := reqSeq.Add(1)
-	rnd := rand.Uint64()
 	var buf [16]byte
-	buf[0] = byte(seq >> 56)
-	buf[1] = byte(seq >> 48)
-	buf[2] = byte(seq >> 40)
-	buf[3] = byte(seq >> 32)
-	buf[4] = byte(seq >> 24)
-	buf[5] = byte(seq >> 16)
-	buf[6] = byte(seq >> 8)
-	buf[7] = byte(seq)
-	buf[8] = byte(rnd >> 56)
-	buf[9] = byte(rnd >> 48)
-	buf[10] = byte(rnd >> 40)
-	buf[11] = byte(rnd >> 32)
-	buf[12] = byte(rnd >> 24)
-	buf[13] = byte(rnd >> 16)
-	buf[14] = byte(rnd >> 8)
-	buf[15] = byte(rnd)
+	binary.BigEndian.PutUint64(buf[:8], reqSeq.Add(1))
+	binary.BigEndian.PutUint64(buf[8:], rand.Uint64())
 	return requestIDPrefix + hex.EncodeToString(buf[:])
 }
 
