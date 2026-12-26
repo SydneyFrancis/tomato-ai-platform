@@ -789,3 +789,12 @@ def test_playground_is_limited_and_charged_as_the_team(two_tenants):
 def test_playground_needs_a_team(admin):
     admin.post("/api/auth/switch", json={"tenant_id": PLATFORM})
     assert admin.post("/api/playground/completions", json={"messages": []}).status_code == 400
+
+
+@pytest.mark.parametrize("portal,origin,status", [
+    ("http://p.io", "http://p.io", 401), ("http://p.io", "https://p.io", 401), ("https://p.io", "https://p.io", 401),
+    ("https://p.io", "http://p.io", 403), ("http://p.io", "https://p.io.evil.io", 403), ("http://p.io", "null", 403),
+])
+def test_which_origin_may_sign_in(client, portal, origin, status):
+    with patch("app.main.settings.portal_origin", portal):
+        assert login(client, "nobody@x.io", headers={"Origin": origin}).status_code == status

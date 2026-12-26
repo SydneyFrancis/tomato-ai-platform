@@ -145,7 +145,9 @@ async def block_cross_site_changes(request: Request, call_next: Callable) -> Res
     path = request.url.path
     if request.method in CHANGING_METHODS and path.startswith("/api/") and not path.startswith(HOOKS_PATH):
         origin = request.headers.get("Origin")
-        if origin is not None and origin != settings.portal_origin:
+        # A portal on plain HTTP is also served over HTTPS, and browsers switch to that by themselves.
+        portals = (settings.portal_origin, settings.portal_origin.replace("http://", "https://", 1))
+        if origin is not None and origin not in portals:
             return JSONResponse({"detail": f"Open the portal at {settings.portal_origin}"}, status_code=403)
         content_type = request.headers.get("Content-Type", "").split(";")[0].strip().lower()
         if content_type != "application/json":

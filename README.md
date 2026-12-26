@@ -253,7 +253,7 @@ All configuration is via environment variables. Nothing secret is in the reposit
 | `OTEL_ENABLED` | No | Send a span for every request to Jaeger (default: `true`) |
 | `AI_WORKERS` | No | ai-service processes (default: `4`). Each has up to 5 database connections; keep the total below `max_connections` |
 | `AGENT_API_KEY` | No | Team API key the refund agent uses to call the gateway. Without it `/api/agent/chat` returns 503 |
-| `PORTAL_ORIGIN` | No | Exact browser address of the admin portal. Changes sent from any other origin get a 403 (default: `http://localhost:3000`) |
+| `PORTAL_ORIGIN` | No | Exact browser address of the admin portal. Changes sent from any other origin get a 403, except the `https` version of an `http` address (default: `http://localhost:3000`) |
 | `COOKIE_SECURE` | No | `true` once the portal is on HTTPS (default: `false`) |
 | `TOMATO_TEST_HOOKS` | No | Set to `true` to enable `/api/eval/team` and `/api/eval/providers` |
 | `GATEWAY_PORT` | No | Host port mapped to the gateway (default: `8080`) |
@@ -471,7 +471,7 @@ sleep 5 && docker exec tomato-test-db sh /db/init.sh
 | Suite | Command | Needs | Tests | Coverage |
 |-------|---------|-------|-------|----------|
 | ai-service | `python -m pytest tests/ai-service` | nothing | 172 | 98% |
-| platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 163 | 95% |
+| platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 169 | 95% |
 | mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 15 | 92% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |
 | Gateway | `TEST_REDIS_URL=redis://host:port/15 go test -race ./...` | Redis; **empties that database and number 14** | 50 | 87% |
