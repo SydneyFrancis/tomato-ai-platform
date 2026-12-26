@@ -1,12 +1,12 @@
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from ..auth import require_platform_admin, require_team, require_tenant
+from ..auth import require_team, require_tenant
 from ..deps import get_refund_agent, get_store, get_users, or_404
 from ..store import Store
 from ..user_store import UserStore
 from ..refund_agent import RefundAgent
-from ..roles import ADMIN, READ, Session
+from ..roles import MANAGE, READ, Session
 
 router = APIRouter(prefix="/api/refunds", tags=["refunds"])
 
@@ -19,12 +19,12 @@ class ManualRefund(BaseModel):
 @router.post("/scan")
 async def scan_refunds(
     count: int = Query(200, ge=1, le=1000),
-    session: Session = Depends(require_platform_admin),
+    session: Session = Depends(require_tenant(MANAGE)),
     store: Store = Depends(get_store),
     users: UserStore = Depends(get_users),
     refund_agent: RefundAgent = Depends(get_refund_agent),
 ):
-    """Scan the newest traces of every team, up to count each."""
+    """Scan traces for refund-eligible orders across the user's tenants."""
     refunds = []
     for tenant_id in await store.tenants_in(session.tenant_id):
         refunds += await refund_agent.scan_and_refund(tenant_id, count=count)
@@ -56,7 +56,7 @@ async def team_refunds(
 async def manual_refund(
     tenant_id: int,
     body: ManualRefund,
-    session: Session = Depends(require_team(ADMIN)),
+    session: Session = Depends(require_team(MANAGE)),
     store: Store = Depends(get_store),
     users: UserStore = Depends(get_users),
     refund_agent: RefundAgent = Depends(get_refund_agent),

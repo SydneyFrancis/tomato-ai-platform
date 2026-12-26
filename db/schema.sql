@@ -342,7 +342,7 @@ ALTER ROLE tomato_readonly SET default_transaction_read_only = on;
 
 -- Both get number 1 from their sequence, so the next team and user continue from 2.
 INSERT INTO tenants (name) VALUES ('Demo team');
-INSERT INTO users (email) VALUES ('demo@tomato.example');
+INSERT INTO users (email, is_admin) VALUES ('demo@tomato.example', true);
 INSERT INTO tenant_members (tenant_id, user_id, role) VALUES (1, 1, 'owner');
 
 INSERT INTO prompts (tenant_id, prompt_id, name) VALUES
