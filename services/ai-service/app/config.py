@@ -4,7 +4,6 @@ PROVIDER_OPENAI = "openai"
 PROVIDER_GEMINI = "gemini"
 PROVIDER_GROQ = "groq"
 PROVIDER_LLAMACPP = "llamacpp"
-PROVIDER_OLLAMA = "ollama"
 PROVIDER_MOCK = "mock"
 
 # Prefixes of the model names each provider serves.
@@ -12,8 +11,7 @@ MODEL_PREFIXES = {
     PROVIDER_OPENAI: ("gpt-4", "gpt-3.5-turbo"),
     PROVIDER_GEMINI: ("gemini-",),
     PROVIDER_GROQ: ("qwen/qwen3", "allam-2", "openai/gpt-oss"),
-    PROVIDER_LLAMACPP: ("qwen2.5-llamacpp",),  # before the shorter qwen2 of Ollama
-    PROVIDER_OLLAMA: ("qwen2", "llama3", "phi3", "phi4", "tinyllama", "smollm2"),
+    PROVIDER_LLAMACPP: ("qwen2.5",),
 }
 DEFAULT_MODEL = "gpt-4o-mini"
 # What a cloud provider is asked for when it does not serve the requested model.
@@ -26,9 +24,9 @@ FALLBACK_MODELS = {
 # Under the default policy the model name picks the first provider.
 POLICY_DEFAULT = "default"
 POLICY_RANKS = {
-    "cheapest": (PROVIDER_LLAMACPP, PROVIDER_OLLAMA, PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI),
-    "fastest": (PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI, PROVIDER_OLLAMA, PROVIDER_LLAMACPP),
-    "quality": (PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_OLLAMA, PROVIDER_LLAMACPP),
+    "cheapest": (PROVIDER_LLAMACPP, PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI),
+    "fastest": (PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI, PROVIDER_LLAMACPP),
+    "quality": (PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_LLAMACPP),
 }
 
 CACHE_TTL_SECONDS = 3600
@@ -62,14 +60,11 @@ class Settings(BaseSettings):
     mock_provider_url: str = ""
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    ollama_base_url: str = ""
-    ollama_model: str = "qwen2.5:0.5b"
     openai_rpm_limit: int = 500
     gemini_rpm_limit: int = 360
     llamacpp_base_url: str = ""
     groq_rpm_limit: int = 30
-    llamacpp_rpm_limit: int = 30
-    ollama_rpm_limit: int = 60
+    llamacpp_rpm_limit: int = 60
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4317"
     health_check_enabled: bool = True

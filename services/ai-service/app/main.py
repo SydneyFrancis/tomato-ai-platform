@@ -15,7 +15,7 @@ from .cache import SemanticCache
 from .completions import CompletionService
 from .config import (
     FALLBACK_MODELS, MODEL_PREFIXES, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_LLAMACPP, PROVIDER_MOCK,
-    PROVIDER_OLLAMA, PROVIDER_OPENAI, Settings,
+    PROVIDER_OPENAI, Settings,
 )
 from .database import create_engine, create_session_factory, tenant_session
 from .health_checker import HealthChecker
@@ -41,10 +41,6 @@ def _build_providers() -> dict[str, OpenAIProvider]:
             providers[name] = OpenAIProvider(url, api_key, MODEL_PREFIXES[name], FALLBACK_MODELS[name])
     if settings.llamacpp_base_url:
         providers[PROVIDER_LLAMACPP] = OpenAIProvider(settings.llamacpp_base_url, PROVIDER_LLAMACPP)
-    if settings.ollama_base_url:
-        providers[PROVIDER_OLLAMA] = OpenAIProvider(
-            settings.ollama_base_url, PROVIDER_OLLAMA, MODEL_PREFIXES[PROVIDER_OLLAMA], settings.ollama_model,
-        )
     if settings.mock_provider_url or not providers:
         mock_url = (settings.mock_provider_url or DEFAULT_MOCK_URL).rstrip("/")
         providers[PROVIDER_MOCK] = OpenAIProvider(f"{mock_url}/v1", PROVIDER_MOCK)
@@ -64,7 +60,6 @@ async def lifespan(app: FastAPI):
         PROVIDER_GEMINI: settings.gemini_rpm_limit,
         PROVIDER_GROQ: settings.groq_rpm_limit,
         PROVIDER_LLAMACPP: settings.llamacpp_rpm_limit,
-        PROVIDER_OLLAMA: settings.ollama_rpm_limit,
     }
     health_checker = None
     if settings.health_check_enabled:

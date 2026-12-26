@@ -72,14 +72,14 @@ async def test_spans_are_exported_when_switched_on():
 
 async def test_the_app_starts_with_the_configured_providers(monkeypatch):
     keys = {"openai_api_key": "k", "gemini_api_key": "k", "groq_api_key": "k", "llamacpp_base_url": "http://l/v1",
-            "ollama_base_url": "http://o/v1", "mock_provider_url": "http://m/", "health_check_enabled": True, "otel_enabled": False}
+            "mock_provider_url": "http://m/", "health_check_enabled": True, "otel_enabled": False}
     for name, value in keys.items():
         monkeypatch.setattr(main.settings, name, value)
     monkeypatch.setattr(main.aioredis, "from_url", lambda *_, decode_responses, **__: FakeAsyncRedis(decode_responses=decode_responses))
     with patch("app.providers.openai_provider.OpenAIProvider.ping"):
         async with main.lifespan(main.app):
             router = main.app.state.router
-            assert list(router._providers) == ["openai", "gemini", "groq", "llamacpp", "ollama", "mock"]
+            assert list(router._providers) == ["openai", "gemini", "groq", "llamacpp", "mock"]
             assert str(router._providers["mock"]._client.base_url) == "http://m/v1/"
     for name in keys:
         monkeypatch.setattr(main.settings, name, "")

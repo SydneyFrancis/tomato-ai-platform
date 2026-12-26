@@ -1,5 +1,11 @@
 name: tomato
 
+x-logging: &logging  # at most 30 MB of logs per container
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   redis:
     image: redis:7-alpine
@@ -96,6 +102,7 @@ services:
         condition: service_healthy
 
   mock-provider:
+    logging: *logging
     build: ./services/mock-provider
     ports:
       - "127.0.0.1:${MOCK_PORT:-9000}:9000"
@@ -105,30 +112,13 @@ services:
       MOCK_TOKEN_MS: ${MOCK_TOKEN_MS:-10}
     restart: unless-stopped
 
-  ollama:
-    image: ollama/ollama:latest
-    ports:
-      - "127.0.0.1:11434:11434"
-    volumes:
-      - ollama-data:/root/.ollama
-    deploy:
-      resources:
-        limits:
-          memory: 5g
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 15s
-      timeout: 10s
-      retries: 5
-      start_period: 10s
-    restart: unless-stopped
-
   llamacpp:
+    logging: *logging
     image: ghcr.io/ggml-org/llama.cpp:server
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
-      - ollama-data:/data:ro
+      - llamacpp-models:/root/.cache
     deploy:
       resources:
         limits:
@@ -138,10 +128,10 @@ services:
       - "0.0.0.0"
       - "--port"
       - "8787"
-      - "--model"
-      - "/data/models/blobs/sha256-c5396e06af294bd101b30dce59131a76d2b773e76950acc870eda801d3ab0515"
+      - "--hf-repo"  # downloaded on the first start
+      - "Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M"
       - "--alias"
-      - "qwen2.5-llamacpp"
+      - "qwen2.5:0.5b"
       - "--ctx-size"
       - "2048"
       - "--threads"
@@ -151,13 +141,11 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 60s
-    depends_on:
-      ollama:
-        condition: service_healthy
+      start_period: 300s
     restart: unless-stopped
 
   ai-service:
+    logging: *logging
     build: ./services/ai-service
     ports:
       - "127.0.0.1:${AI_SERVICE_PORT:-8000}:8000"
@@ -171,9 +159,7 @@ services:
       TOMATO_GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
       TOMATO_MOCK_PROVIDER_URL: http://mock-provider:9000
       TOMATO_LLAMACPP_BASE_URL: ${LLAMACPP_BASE_URL:-http://llamacpp:8787/v1}
-      TOMATO_OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434/v1}
-      TOMATO_OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:0.5b}
-      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-ollama}
+      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-llamacpp}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
       TOMATO_CACHE_ENABLED: ${CACHE_ENABLED:-true}
       TOMATO_GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
@@ -185,13 +171,12 @@ services:
         condition: service_completed_successfully
       mock-provider:
         condition: service_started
-      ollama:
-        condition: service_healthy
       llamacpp:
         condition: service_started
     restart: unless-stopped
 
   platform:
+    logging: *logging
     build: ./services/platform
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
@@ -221,6 +206,7 @@ services:
     restart: unless-stopped
 
   gateway:
+    logging: *logging
     build: ./services/gateway
     stop_grace_period: 40s  # longer than the gateway's own 35s shutdown
     environment:
@@ -243,6 +229,7 @@ services:
     restart: unless-stopped
 
   mcp-service:
+    logging: *logging
     build: ./services/mcp-service
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
@@ -258,6 +245,7 @@ services:
     restart: unless-stopped
 
   admin-ui:
+    logging: *logging
     build: ./services/admin-ui
     ports:
       - "127.0.0.1:${ADMIN_UI_PORT:-3000}:3000"
@@ -266,6 +254,7 @@ services:
     restart: unless-stopped
 
   caddy:
+    logging: *logging
     image: caddy:2-alpine
     ports:
       - "0.0.0.0:80:80"
@@ -282,4 +271,4 @@ volumes:
   redis-data:
   postgres-data:
   postgres-readonly-data:
-  ollama-data:
+  llamacpp-models:

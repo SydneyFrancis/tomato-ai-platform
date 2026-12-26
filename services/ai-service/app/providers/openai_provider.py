@@ -1,6 +1,6 @@
 """Client for any provider with an OpenAI-compatible API.
 
-OpenAI, Gemini, Groq, llama.cpp, Ollama and the mock provider differ only in address, key and models.
+OpenAI, Gemini, Groq, llama.cpp and the mock provider differ only in address, key and models.
 """
 
 from __future__ import annotations

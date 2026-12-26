@@ -65,12 +65,11 @@ Status is what answered on the live server on 26 Dec 2026, one request per model
 
 | Provider | Type | Models | Status |
 |----------|------|--------|--------|
-| **Ollama** | Self-hosted | qwen2.5:0.5b, qwen2.5:3b | Live |
-| **llama.cpp** | Self-hosted | qwen2.5-llamacpp | Live |
+| **llama.cpp** | Self-hosted | qwen2.5:0.5b | Live |
 | **Groq** | Cloud (free tier) | qwen/qwen3.8-27b | Live |
 | **Gemini** | Cloud (free tier) | gemini-flash-lite-latest, gemini-flash-latest, gemini-3.5-flash-lite | Live |
 | **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | No valid key on the server: the next provider answers |
-| **Mock** | Built-in | any | Last fallback; the model name `mock` is answered by Ollama |
+| **Mock** | Built-in | any | Last fallback; the model name `mock` is answered by llama.cpp |
 
 ---
 
@@ -106,10 +105,10 @@ Status is what answered on the live server on 26 Dec 2026, one request per model
             └──────────┬──────────────┬──────────────┬────────────────────┘
                        │              │              │
                        ▼              ▼              ▼
-              ┌─────────┐ ┌──────────┐ ┌──────┐ ┌────────┐ ┌──────────┐ ┌──────┐
-              │ OpenAI  │ │  Gemini  │ │ Groq │ │llama.cpp│ │  Ollama  │ │ Mock │
-              │   API   │ │   API    │ │  API │ │(local)  │ │ (local)  │ │      │
-              └─────────┘ └──────────┘ └──────┘ └────────┘ └──────────┘ └──────┘
+        ┌───────────┐ ┌───────────┐ ┌───────────┐ ┌───────────┐ ┌───────────┐
+        │   OpenAI  │ │   Gemini  │ │    Groq   │ │ llama.cpp │ │    Mock   │
+        │    API    │ │    API    │ │    API    │ │  (local)  │ │           │
+        └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘
 
    ┌──────────────────────────────┐    ┌────────────────────────────┐
    │      PLATFORM (Python :8001) │    │     ADMIN UI (React :3000) │
@@ -185,7 +184,7 @@ OPENAI_API_KEY=sk-...                              # optional, for real OpenAI c
 GEMINI_API_KEY=AIza...                             # optional, for real Gemini calls
 ```
 
-No API key is needed: Ollama is the default provider, and the mock provider is the last fallback.
+No API key is needed: llama.cpp is the default provider, and the mock provider is the last fallback.
 Set `DEFAULT_PROVIDER=mock` to get mock replies without downloading a model.
 
 Caddy needs a certificate in `certs/` (git-ignored). For local use:
@@ -200,10 +199,9 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=localhost" \
 
 ```bash
 docker compose up -d --build
-docker compose exec ollama ollama pull qwen2.5:0.5b   # once; models are not pulled automatically
 ```
 
-This starts thirteen containers: Redis, PostgreSQL (with pgvector), PostgreSQL read replica, schema migration (runs once and exits), mock-provider, Ollama, llama.cpp, ai-service, platform, gateway, mcp-service, admin-ui, and Caddy. llama.cpp loads a model file downloaded by Ollama, so it restarts until that file exists.
+This starts twelve containers: Redis, PostgreSQL (with pgvector), PostgreSQL read replica, schema migration (runs once and exits), mock-provider, llama.cpp, ai-service, platform, gateway, mcp-service, admin-ui, and Caddy. On its first start llama.cpp downloads its model (about 470 MB); until that is done, other providers answer.
 
 ### 3. Verify
 
@@ -257,7 +255,7 @@ All configuration is via environment variables. See [`.env.example`](.env.exampl
 | `AI_DB_PASSWORD` | Set it | AI service DB login password |
 | `READONLY_DB_PASSWORD` | Set it | MCP service DB login password (read replica) |
 | `REPLICATOR_PASSWORD` | Set it | Streaming replication login password |
-| `DEFAULT_PROVIDER` | No | Provider for model names no rule matches (default: `ollama`) |
+| `DEFAULT_PROVIDER` | No | Provider for model names no rule matches (default: `llamacpp`) |
 | `OPENAI_API_KEY` | No | OpenAI API key (for `gpt-*` models) |
 | `GEMINI_API_KEY` | No | Google Gemini API key (for `gemini-*` models) |
 | `GROQ_API_KEY` | No | Groq API key (for Groq-hosted models) |
@@ -288,11 +286,10 @@ OpenAI-compatible endpoint. Supports `stream: true` and tool/function calling. P
 |---------------|----------|-------|
 | `gpt-4*`, `gpt-3.5-turbo*` | OpenAI | gpt-4o, gpt-4o-mini, etc. |
 | `gemini-*` | Gemini | Through its OpenAI-compatible endpoint, like every provider |
-| `qwen2.5-llamacpp` | llama.cpp | Self-hosted, runs in Docker |
 | `qwen/qwen3*`, `allam-2*`, `openai/gpt-oss*` | Groq | Cloud-hosted, free tier |
-| Other `qwen2*`, `llama3*`, `phi3*`, `phi4*`, `tinyllama*`, `smollm2*` | Ollama | Self-hosted, runs in Docker |
+| `qwen2.5*` | llama.cpp | Self-hosted, runs in Docker. It has one model, `qwen2.5:0.5b`, whatever name is asked for |
 | `auto` | OpenAI | Becomes `gpt-4o-mini`; a team policy other than `default` then picks the provider order |
-| Anything else, including `mock` | `DEFAULT_PROVIDER` | Ollama unless changed. Ollama answers unknown names with `qwen2.5:0.5b` |
+| Anything else, including `mock` | `DEFAULT_PROVIDER` | llama.cpp unless changed |
 
 A provider that is used as a fallback gets a model name it serves. The mock provider has no name rule. It is reached as the last fallback, with a policy, or by setting `DEFAULT_PROVIDER`.
 
