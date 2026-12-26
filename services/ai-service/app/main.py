@@ -15,7 +15,7 @@ from .cache import SemanticCache
 from .completions import CompletionService
 from .config import (
     FALLBACK_MODELS, MODEL_PREFIXES, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_LLAMACPP, PROVIDER_MOCK,
-    PROVIDER_OPENAI, Settings,
+    PROVIDER_OPENAI, TOOL_CALL_FIELDS, Settings,
 )
 from .database import create_engine, create_session_factory, tenant_session
 from .health_checker import HealthChecker
@@ -38,7 +38,9 @@ def _build_providers() -> dict[str, OpenAIProvider]:
         (PROVIDER_GROQ, settings.groq_base_url, settings.groq_api_key),
     ):
         if api_key:
-            providers[name] = OpenAIProvider(url, api_key, MODEL_PREFIXES[name], FALLBACK_MODELS[name])
+            providers[name] = OpenAIProvider(
+                url, api_key, MODEL_PREFIXES[name], FALLBACK_MODELS[name], TOOL_CALL_FIELDS.get(name),
+            )
     if settings.llamacpp_base_url:
         providers[PROVIDER_LLAMACPP] = OpenAIProvider(settings.llamacpp_base_url, PROVIDER_LLAMACPP)
     if settings.mock_provider_url or not providers:

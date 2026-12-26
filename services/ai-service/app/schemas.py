@@ -4,6 +4,8 @@ from typing import Any
 
 # Sent to the provider unchanged when the client set them.
 PASSTHROUGH_FIELDS = ("tools", "tool_choice", "temperature", "top_p", "n", "stop", "response_format")
+# The longest answer when the client sets no limit. Groq refuses a request that asks for more.
+MAX_ANSWER_TOKENS = 16_384
 
 
 def parse_chat_request(body: dict[str, Any]) -> dict[str, Any]:
@@ -40,7 +42,7 @@ def build_provider_body(
 
     max_tokens = req.get("max_tokens")
     if budget_remaining is not None and budget_remaining > 0:
-        wanted = max_tokens if max_tokens is not None else budget_remaining
+        wanted = max_tokens if max_tokens is not None else min(budget_remaining, MAX_ANSWER_TOKENS)
         if budget_policy == "hard" and wanted > budget_remaining:
             raise BudgetExceeded(
                 f"Requested max_tokens ({wanted}) exceeds remaining budget ({budget_remaining}). "

@@ -21,6 +21,12 @@ FALLBACK_MODELS = {
     PROVIDER_GROQ: "qwen/qwen3.8-27b",
 }
 
+# Added to earlier tool calls of a conversation when none has it. Gemini refuses tool calls without its own signature,
+# which clients like LangChain drop and other providers never set. This value is Google's documented placeholder.
+TOOL_CALL_FIELDS = {
+    PROVIDER_GEMINI: {"extra_content": {"google": {"thought_signature": "skip_thought_signature_validator"}}},
+}
+
 # Under the default policy the model name picks the first provider.
 POLICY_DEFAULT = "default"
 POLICY_RANKS = {

@@ -91,6 +91,25 @@ async def test_fallback_gets_a_model_it_serves(platform):
     assert platform.upstreams["gemini"].requests[1]["model"] == "gemini-3.5-flash-lite"
 
 
+async def test_gemini_gets_the_signature_it_wants_in_tool_calls(platform):
+    def history(**fields):
+        call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+        return [{"role": "user", "content": "x"}, {"role": "assistant", "content": None, "tool_calls": [{**call, **fields}, call]},
+                {"role": "tool", "tool_call_id": "c1", "content": "1"}]
+
+    def signatures(name):
+        [_, asked, _] = platform.upstreams[name].requests[-1]["messages"]
+        return [call.get("extra_content", {}).get("google", {}).get("thought_signature") for call in asked["tool_calls"]]
+
+    platform.providers(gemini=Upstream(), groq=Upstream())
+    await platform.ask(model="gemini-flash-latest", messages=history())  # from LangChain, or begun by another provider
+    assert signatures("gemini") == ["skip_thought_signature_validator"] * 2
+    await platform.ask(model="gemini-flash-latest", messages=history(extra_content={"google": {"thought_signature": "real"}}))
+    assert signatures("gemini") == ["real", None]
+    await platform.ask(model="qwen/qwen3.8-27b", messages=history())
+    assert signatures("groq") == [None, None]
+
+
 async def test_stream_that_breaks_midway(platform):
     class Broken(httpx.AsyncByteStream):
         async def __aiter__(self):

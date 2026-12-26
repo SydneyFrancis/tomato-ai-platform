@@ -19,7 +19,7 @@ os.environ["TOMATO_INTERNAL_TOKEN"] = "secret"
 from app import completions, main  # noqa: E402
 from app.cache import SemanticCache  # noqa: E402
 from app.completions import CompletionService  # noqa: E402
-from app.config import FALLBACK_MODELS, MODEL_PREFIXES  # noqa: E402
+from app.config import FALLBACK_MODELS, MODEL_PREFIXES, TOOL_CALL_FIELDS  # noqa: E402
 from app.providers.openai_provider import OpenAIProvider  # noqa: E402
 from app.routing import Router  # noqa: E402
 
@@ -119,7 +119,9 @@ class Platform:
         self.upstreams = upstreams
         providers = {}
         for name, upstream in upstreams.items():
-            provider = OpenAIProvider("http://provider/v1", "key", MODEL_PREFIXES.get(name, ()), FALLBACK_MODELS.get(name, ""))
+            provider = OpenAIProvider(
+                "http://provider/v1", "key", MODEL_PREFIXES.get(name, ()), FALLBACK_MODELS.get(name, ""), TOOL_CALL_FIELDS.get(name),
+            )
             provider._client = httpx.AsyncClient(base_url="http://provider/v1", transport=httpx.MockTransport(upstream))
             providers[name] = provider
         self.router = Router(providers, next(iter(providers)), self.rdb, {})
