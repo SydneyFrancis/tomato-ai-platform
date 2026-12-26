@@ -23,14 +23,46 @@ log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
     "You are the Tomato AI Platform refund resolution agent. "
-    "You help investigate failed API requests and issue appropriate refunds. "
-    "Always look up the team first, then search for failed requests before "
-    "issuing any refund. Explain your reasoning to the user."
+    "You help investigate customer refund requests by looking up orders, "
+    "checking their status, and issuing refunds when appropriate. "
+    "Always look up the order first to verify the claim, then check the team's "
+    "failed requests if relevant, before issuing any refund. "
+    "Refund policy: returned or cancelled orders get a full refund; "
+    "delivered orders do not unless there was a platform error. "
+    "Explain your reasoning to the user."
 )
 
 MAX_TOOL_ROUNDS = 6
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "lookup_order",
+            "description": "Look up a specific order by order ID. Returns customer, product, amount, status and date.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "string", "description": "The order ID, e.g. ORD-1001"},
+                },
+                "required": ["order_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_orders",
+            "description": "List recent orders, optionally filtered by status (pending, shipped, delivered, cancelled, returned).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "description": "Filter by order status"},
+                    "limit": {"type": "integer", "description": "Max orders to return", "default": 20},
+                },
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -160,6 +192,13 @@ class RefundResolutionAgent:
 
     async def _execute_tool(self, name: str, args: dict, context_tenant: int) -> Any:
         tid = args.get("tenant_id", context_tenant)
+        if name == "lookup_order":
+            order = await self._store.get_order(context_tenant, args.get("order_id", ""))
+            return order or {"error": "order not found"}
+        if name == "list_orders":
+            return await self._store.list_orders(
+                context_tenant, status=args.get("status"), limit=args.get("limit", 20),
+            )
         if name == "lookup_team":
             return await self._store.get_team(tid) or {"error": "team not found"}
         if name == "search_failed_requests":

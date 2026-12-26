@@ -776,6 +776,39 @@ class Store:
             for row in rows
         }
 
+    # ── Mock orders (reference agent) ──────────────────────────────
+
+    async def get_order(self, tenant_id: int, order_id: str) -> dict | None:
+        from .models import MockOrder
+        async with self.Session() as session:
+            q = select(MockOrder).where(
+                MockOrder.tenant_id == tenant_id,
+                MockOrder.order_id == order_id,
+            )
+            order = (await session.execute(q)).scalar_one_or_none()
+            if not order:
+                return None
+            return self._order_dict(order)
+
+    async def list_orders(self, tenant_id: int, status: str | None = None, limit: int = 20) -> list[dict]:
+        from .models import MockOrder
+        async with self.Session() as session:
+            q = select(MockOrder).where(MockOrder.tenant_id == tenant_id)
+            if status:
+                q = q.where(MockOrder.status == status)
+            q = q.order_by(MockOrder.ordered_at.desc()).limit(limit)
+            rows = (await session.execute(q)).scalars().all()
+            return [self._order_dict(o) for o in rows]
+
+    @staticmethod
+    def _order_dict(order) -> dict:
+        return {
+            "order_id": order.order_id, "customer": order.customer,
+            "product": order.product, "amount_inr": order.amount_inr,
+            "status": order.status,
+            "ordered_at": order.ordered_at.isoformat() if order.ordered_at else None,
+        }
+
     @staticmethod
     def _exp_dict(exp) -> dict:
         return {

@@ -228,6 +228,18 @@ class AbExperiment(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class MockOrder(Base):
+    __tablename__ = "mock_orders"
+
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.tenant_id"), primary_key=True)
+    order_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    customer: Mapped[str] = mapped_column(Text)
+    product: Mapped[str] = mapped_column(Text)
+    amount_inr: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(Text, default="delivered")
+    ordered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ServerMeta(Base):
     __tablename__ = "server_meta"
 

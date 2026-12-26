@@ -256,6 +256,19 @@ CREATE TABLE ab_experiments (
   PRIMARY KEY (tenant_id, experiment_id)
 );
 
+-- ---------------------------------------------------------------- mock orders (reference agent)
+
+CREATE TABLE mock_orders (
+  tenant_id    bigint      NOT NULL REFERENCES tenants,
+  order_id     text        NOT NULL,
+  customer     text        NOT NULL,
+  product      text        NOT NULL,
+  amount_inr   integer     NOT NULL,
+  status       text        NOT NULL DEFAULT 'delivered' CHECK (status IN ('pending','shipped','delivered','cancelled','returned')),
+  ordered_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, order_id)
+);
+
 -- ---------------------------------------------------------------- vectors
 
 -- Semantic cache. context_hash covers everything that must match exactly: model, parameters, system prompt,
@@ -281,7 +294,7 @@ BEGIN
   -- Rows of the session's tenant; an All teams session (0) covers every tenant.
   FOREACH t IN ARRAY ARRAY['tenants', 'tenant_members', 'api_keys', 'usage_events', 'budgets', 'prompts', 'prompt_versions',
                            'datasets', 'dataset_cases', 'eval_runs', 'eval_results', 'request_traces', 'audit_events',
-                           'ab_experiments'] LOOP
+                           'ab_experiments', 'mock_orders'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY tenant_rows ON %I USING (tenant_id = current_tenant() OR current_tenant() = 0)', t);
   END LOOP;
@@ -301,7 +314,7 @@ CREATE POLICY own_teams ON tenants FOR SELECT USING (
 -- The gateway has no login here: it only uses Redis.
 
 GRANT SELECT, INSERT, UPDATE ON tenants, users, tenant_members, api_keys, model_prices, budgets, prompts,
-  prompt_versions, datasets, eval_runs, ab_experiments TO tomato_platform;
+  prompt_versions, datasets, eval_runs, ab_experiments, mock_orders TO tomato_platform;
 GRANT SELECT, INSERT ON usage_events, request_traces, audit_events, eval_results TO tomato_platform;
 GRANT SELECT, INSERT, UPDATE, DELETE ON user_links, dataset_cases TO tomato_platform;
 GRANT DELETE ON tenant_members, request_traces TO tomato_platform;
@@ -312,7 +325,7 @@ GRANT SELECT ON tenants, model_prices, ab_experiments TO tomato_ai;
 -- MCP service: read-only access to all tables for external tool queries.
 GRANT SELECT ON tenants, users, tenant_members, api_keys, model_prices, budgets, prompts,
   prompt_versions, datasets, dataset_cases, eval_runs, eval_results, usage_events,
-  request_traces, audit_events, cache_entries, ab_experiments TO tomato_readonly;
+  request_traces, audit_events, cache_entries, ab_experiments, mock_orders TO tomato_readonly;
 ALTER ROLE tomato_readonly SET app.tenant_id = '0';
 ALTER ROLE tomato_readonly SET default_transaction_read_only = on;
 
@@ -343,3 +356,13 @@ INSERT INTO dataset_cases (tenant_id, dataset_id, case_index, variables, expecte
   (1, 'summarize-eval', 0, '{"style":"concise","text":"Artificial intelligence has transformed many industries including healthcare, finance, and education. Machine learning models can now diagnose diseases, predict market trends, and personalize learning experiences."}', 'AI is transforming healthcare, finance, and education through ML-powered diagnosis, prediction, and personalization.'),
   (1, 'summarize-eval', 1, '{"style":"bullet","text":"The Indian Space Research Organisation successfully launched its Mars Orbiter Mission in 2013, making India the first Asian nation to reach Mars orbit. The mission cost only $74 million."}', 'ISRO launched Mars Orbiter in 2013. India was first Asian nation to reach Mars orbit. Cost: $74M.'),
   (1, 'summarize-eval', 2, '{"style":"concise","text":"PostgreSQL is an advanced open-source relational database management system that supports both SQL and JSON querying. It offers features like row-level security, full-text search, and extensibility through custom types and functions."}', 'PostgreSQL is an open-source RDBMS supporting SQL and JSON with RLS, FTS, and extensibility.');
+
+INSERT INTO mock_orders (tenant_id, order_id, customer, product, amount_inr, status, ordered_at) VALUES
+  (1, 'ORD-1001', 'Rahul Sharma', 'Wireless Earbuds Pro', 2499, 'delivered', now() - interval '5 days'),
+  (1, 'ORD-1002', 'Priya Patel', 'USB-C Hub 7-in-1', 1899, 'delivered', now() - interval '4 days'),
+  (1, 'ORD-1003', 'Amit Singh', 'Mechanical Keyboard RGB', 3999, 'returned', now() - interval '3 days'),
+  (1, 'ORD-1004', 'Sneha Gupta', 'Laptop Stand Aluminium', 1299, 'shipped', now() - interval '2 days'),
+  (1, 'ORD-1005', 'Vikram Joshi', 'Webcam HD 1080p', 2199, 'cancelled', now() - interval '1 day'),
+  (1, 'ORD-1006', 'Deepa Nair', 'Monitor Light Bar', 1599, 'delivered', now() - interval '6 days'),
+  (1, 'ORD-1007', 'Rajesh Kumar', 'Wireless Mouse Ergonomic', 899, 'delivered', now() - interval '7 days'),
+  (1, 'ORD-1008', 'Anita Verma', 'Phone Case Premium', 499, 'returned', now() - interval '8 days');
