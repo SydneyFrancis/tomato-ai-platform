@@ -470,7 +470,7 @@ sleep 5 && docker exec tomato-test-db sh /db/init.sh
 
 | Suite | Command | Needs | Tests | Coverage |
 |-------|---------|-------|-------|----------|
-| ai-service | `python -m pytest tests/ai-service` | nothing | 137 | 98% |
+| ai-service | `python -m pytest tests/ai-service` | nothing | 138 | 98% |
 | platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 163 | 95% |
 | mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 15 | 92% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |

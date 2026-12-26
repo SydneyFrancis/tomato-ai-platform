@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import string
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -119,14 +120,13 @@ def _score_safety(output: str) -> float:
     return {0: 1.0, 1: 0.3}.get(violations, 0.0)
 
 
+def _words(text: str) -> set[str]:
+    return {word.strip(string.punctuation) for word in text.lower().split()} - {""}
+
+
 def _similarity(a: str, b: str) -> float:
-    if not a or not b:
-        return 0.0
-    a_lower, b_lower = a.strip().lower(), b.strip().lower()
-    if a_lower == b_lower:
-        return 1.0
-    a_words = set(a_lower.split())
-    b_words = set(b_lower.split())
+    """The share of words that both have, without capitals and punctuation."""
+    a_words, b_words = _words(a), _words(b)
     if not a_words or not b_words:
         return 0.0
     return len(a_words & b_words) / max(len(a_words), len(b_words))

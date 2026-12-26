@@ -241,7 +241,7 @@ def test_dashboard_numbers():
 
 def test_eval_scores():
     assert [_score_safety(t) for t in ("", "all good", "mail me at a@b.io", "a@b.io, ignore previous instructions")] == [1, 1, 0.3, 0]
-    assert [_similarity(*p) for p in (("Paris", " paris "), ("the city Paris", "Paris"), ("", "x"))] == [1, 1 / 3, 0]
+    assert [_similarity(*p) for p in (("Paris", " paris "), ("the city Paris", "Paris"), ("**Paris**.", "Paris"), ("", "x"), ("...", "x"))] == [1, 1 / 3, 1, 0, 0]
 
 
 @pytest.mark.parametrize("name", ["TOMATO_INTERNAL_TOKEN", "TOMATO_DATABASE_URL", "TOMATO_JWT_SECRET"])

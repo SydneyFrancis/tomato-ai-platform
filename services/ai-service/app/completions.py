@@ -134,7 +134,7 @@ class CompletionService:
             try:
                 return await respond(call, name, provider, provider_body, fallback=position > 0)
             except _RateLimited:
-                log.warning("provider %s rate-limited for %s after retry", name, call.request_id)
+                log.warning("provider %s rate-limited for %s", name, call.request_id)
             except PROVIDER_ERRORS as exc:
                 if not (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in REQUEST_REFUSED):
                     await breaker.record_failure()
@@ -226,7 +226,7 @@ class CompletionService:
     # Steps
 
     async def _with_429_retry(self, name: str, call: Call, send: Callable[[], Awaitable[T]]) -> T:
-        """Call the provider, waiting out up to RETRY_429_MAX 429s."""
+        """Call the provider, waiting out up to RETRY_429_MAX 429s if the wait is short."""
         for attempt in itertools.count(1):
             try:
                 return await send()
@@ -234,9 +234,9 @@ class CompletionService:
                 if exc.response.status_code != 429:
                     raise
                 await self._router.breakers[name].record_rate_limit()
-                if attempt > RETRY_429_MAX:
-                    raise _RateLimited from exc
                 wait = _parse_retry_after(exc.response.headers.get("Retry-After"))
+                if attempt > RETRY_429_MAX or wait > RETRY_429_MAX_WAIT:
+                    raise _RateLimited from exc
                 log.info("provider %s returned 429, waiting %.1fs for %s", name, wait, call.request_id)
                 await asyncio.sleep(wait)
         raise AssertionError("unreachable")
@@ -327,7 +327,7 @@ async def _open_stream(provider: OpenAIProvider, body: dict) -> tuple[bytes, Asy
 
 def _parse_retry_after(header: str | None) -> float:
     try:
-        return min(float(header or RETRY_429_DEFAULT_WAIT), RETRY_429_MAX_WAIT)
+        return float(header or RETRY_429_DEFAULT_WAIT)
     except ValueError:
         return RETRY_429_DEFAULT_WAIT
 

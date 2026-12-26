@@ -118,8 +118,8 @@ Each provider has one breaker. Its state is in Redis, so all ai-service processe
 | Open | The provider is skipped | After 30 s: half open |
 | Half open | One trial request is let through | It succeeds: closed. It fails: open again |
 
-5xx, timeouts and connection errors count as failures. A 429 does not: it is retried once after `Retry-After`, then the
-next provider is asked. Answers such as 400 or 422 do not count either, because the provider works and refused that one request.
+5xx, timeouts and connection errors count as failures. A 429 does not: it is retried once if the
+provider asks for at most 2 s, then the next provider is asked. Answers such as 400 or 422 do not count either, because the provider works and refused that one request.
 
 ## Traces and charges
 

@@ -84,6 +84,12 @@ async def test_429_is_retried_once_then_falls_back(platform):
     assert (await platform.router.breaker_states())[0]["rate_limited"] == 2
 
 
+async def test_a_long_429_goes_to_the_next_provider_at_once(platform):
+    platform.providers(openai=Upstream(httpx.Response(429, headers={"Retry-After": "60"})), mock=Upstream())
+    resp = await asyncio.wait_for(platform.ask(model="gpt-4o"), 5)
+    assert resp.headers["X-Tomato-Provider"] == "mock" and len(platform.upstreams["openai"].requests) == 1
+
+
 async def test_fallback_gets_a_model_it_serves(platform):
     platform.providers(openai=Upstream(ERROR), gemini=Upstream(), llamacpp=Upstream())
     await platform.ask(model="gpt-4o")
