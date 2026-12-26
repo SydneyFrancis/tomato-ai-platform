@@ -13,7 +13,7 @@ import httpx
 import orjson
 import redis.asyncio as aioredis
 from fastapi import Request
-from fastapi.responses import ORJSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from . import guardrails, sse, trace
@@ -78,7 +78,7 @@ class CompletionService:
         # asyncio keeps only weak references to tasks, so they are held here until they finish.
         self._background: set[asyncio.Task] = set()
 
-    async def handle(self, request: Request) -> ORJSONResponse | StreamingResponse:
+    async def handle(self, request: Request) -> JSONResponse | StreamingResponse:
         headers = request.headers
         call, blocked = await self._read(request)
         if blocked:
@@ -124,7 +124,7 @@ class CompletionService:
         )
         return call, blocked
 
-    async def _ask_providers(self, call: Call, provider_body: dict, chaos_fail: str | None) -> ORJSONResponse | StreamingResponse:
+    async def _ask_providers(self, call: Call, provider_body: dict, chaos_fail: str | None) -> JSONResponse | StreamingResponse:
         """The first answer that a provider gives, asked in the order of the team's policy."""
         respond = self._stream_response if call.req["stream"] else self._json_response
         for position, (name, provider) in enumerate(self._router.ordered_providers(call.req["model"], call.policy)):
@@ -143,17 +143,17 @@ class CompletionService:
 
     # Answers
 
-    def _cached_response(self, call: Call, answer: dict) -> ORJSONResponse | StreamingResponse:
+    def _cached_response(self, call: Call, answer: dict) -> JSONResponse | StreamingResponse:
         log.info("cache hit for %s (stream=%s)", call.request_id, call.req["stream"])
         self._trace(call, provider=CACHE_PROVIDER, answer=answer, cache_hit=True)
         headers = {HEADER_CACHE: "hit", HEADER_PROVIDER: CACHE_PROVIDER}
         if call.req["stream"]:
             return StreamingResponse(iter(sse.replay(answer)), media_type=sse.MEDIA_TYPE, headers=headers)
-        return ORJSONResponse(answer, headers=headers)
+        return JSONResponse(answer, headers=headers)
 
     async def _json_response(
         self, call: Call, name: str, provider: OpenAIProvider, body: dict, *, fallback: bool,
-    ) -> ORJSONResponse:
+    ) -> JSONResponse:
         answer = await self._with_429_retry(name, call, lambda: provider.chat(body))
         await self._router.breakers[name].record_success()
 
@@ -168,7 +168,7 @@ class CompletionService:
 
         self._save_to_cache(call, answer)
         self._trace(call, provider=name, answer=answer, fallback=fallback)
-        return ORJSONResponse(answer, headers={HEADER_CACHE: "miss", HEADER_PROVIDER: name})
+        return JSONResponse(answer, headers={HEADER_CACHE: "miss", HEADER_PROVIDER: name})
 
     async def _stream_response(
         self, call: Call, name: str, provider: OpenAIProvider, body: dict, *, fallback: bool,
@@ -219,9 +219,9 @@ class CompletionService:
         breaker = self._router.breakers[name]
         await (breaker.record_failure() if failed else breaker.record_success())
 
-    def _refuse(self, call: Call, status: int, code: str, message: str) -> ORJSONResponse:
+    def _refuse(self, call: Call, status: int, code: str, message: str) -> JSONResponse:
         self._trace(call, status=status, error_code=code)
-        return ORJSONResponse({"error": {"message": message, "type": "error", "code": code}}, status_code=status)
+        return JSONResponse({"error": {"message": message, "type": "error", "code": code}}, status_code=status)
 
     # Steps
 
