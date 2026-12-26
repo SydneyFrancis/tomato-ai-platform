@@ -126,7 +126,7 @@ class Platform:
             provider._client = httpx.AsyncClient(base_url="http://provider/v1", transport=httpx.MockTransport(upstream))
             providers[name] = provider
         self.router = Router(providers, next(iter(providers)), self.rdb, {})
-        self.service = CompletionService(self.router, SemanticCache(self.db, self.rdb, 0.6), self.rdb, self.db, True)
+        self.service = CompletionService(self.router, SemanticCache(self.db, self.rdb, 0.6, 3600), self.rdb, self.db, True)
         main.app.state.router, main.app.state.completions = self.router, self.service
         main.app.state.cache, main.app.state.db = self.service._cache, self.db
         return self

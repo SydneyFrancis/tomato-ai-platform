@@ -10,6 +10,7 @@ running from a single `docker compose up`.
 
 ## Table of Contents
 
+- [Feature Status](#feature-status)
 - [Architecture](#architecture)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
@@ -17,9 +18,6 @@ running from a single `docker compose up`.
 - [Admin Portal](#admin-portal)
 - [Testing](#testing)
 - [Project Structure](#project-structure)
-- [Data Model](#data-model)
-- [Design Decisions](#design-decisions)
-- [Behaviour During Outages](#behaviour-during-outages)
 - [Security Model](#security-model)
 - [Known Limitations](#known-limitations)
 - [Tech Stack](#tech-stack)
@@ -73,7 +71,7 @@ curl -s -b cookies.txt http://129.203.53.124/api/agent/chat -H "Content-Type: ap
   -d '{"tenant_id":1,"message":"Does order ORD-1003 qualify for a refund?"}'
 ```
 
-The answer lists the tools it used and a `trace_id` that all its model calls share. Orders `ORD-1001` to `ORD-1008`
+The answer lists the tools it used and a `trace_id` that all its model calls share. Orders `ORD-1001` to `ORD-1015`
 exist. The demo account can ask, but only an admin can have the agent issue a refund.
 
 ### LLM Providers
@@ -85,70 +83,35 @@ Status is what answered on the live server on 26 Dec 2026, one request per model
 | **llama.cpp** | Self-hosted | qwen2.5:0.5b | Live |
 | **Groq** | Cloud (free tier) | qwen/qwen3.8-27b | Live |
 | **Gemini** | Cloud (free tier) | gemini-flash-lite-latest, gemini-flash-latest, gemini-3.5-flash-lite | Live |
-| **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | No valid key on the server: the next provider answers |
+| **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | Not configured on the server: the next provider answers |
 | **Mock** | Built-in | any | Last fallback; the model name `mock` is answered by Gemini |
+
+---
+
+## Feature Status
+
+| Area | Status | Where to look |
+|------|--------|---------------|
+| Gateway: JSON, streaming, tool calls, keys per team | Works | [Chat Completions](#chat-completions) |
+| Routing policies, retry, fallback, circuit breaker, chaos header | Works | `ai-service/app/routing.py`, `completions.py` |
+| Token and INR budgets, requests per minute | Works | `gateway/internal/limits` |
+| Semantic cache, isolated per team | Works. Recognises reworded openings and punctuation, not every paraphrase | `ai-service/app/cache.py` |
+| Personal data, blocked topics, JSON schema with one repair | Works. Streamed answers are only checked for harmful text | `ai-service/app/guardrails.py`, `json_validator.py` |
+| Prompt versions, datasets, eval runs, promotion | Works | Portal: Prompts, Evals |
+| Traces and dashboard | Works | Portal: Dashboard |
+| Refund agent through the gateway | Works | [Run the reference agent](#run-the-reference-agent) |
+| Admin portal | Works | [Admin Portal](#admin-portal) |
+| MCP server | Works. Needs the internal token, because it reads the data of every team | [MCP Service](#mcp-service-port-8002) |
+| A/B routing with metrics per variant | Works | Portal: Experiments |
+| Hindi personal data | Works by rules | [Known Limitations](#known-limitations) |
+| Shadow traffic to a candidate model | Not built | |
 
 ---
 
 ## Architecture
 
-```
-                        ┌─────────────────────────────────────────────┐
-                        │              Product Teams (40+)            │
-                        │       POST /v1/chat/completions             │
-                        │       Authorization: Bearer <team-key>      │
-                        └─────────────────────┬───────────────────────┘
-                                              │
-                                              ▼
-            ┌─────────────────────────────────────────────────────────────┐
-            │                     GATEWAY (Go :8080)                      │
-            │                                                             │
-            │   Bearer token ──► SHA-256 ──► Redis key lookup             │
-            │   admit.lua: team status + RPM + budget (one Lua call)      │
-            │   Forward to ai-service with internal headers               │
-            │   Relay response (JSON or SSE) ──► client                   │
-            │   Async: settle.lua (real usage, ledger event) + trace      │
-            └────────────────────────────┬────────────────────────────────┘
-                                         │
-                                         ▼
-            ┌─────────────────────────────────────────────────────────────┐
-            │                   AI SERVICE (Python :8000)                  │
-            │                                                             │
-            │   Guardrails: blocked topics + PII redaction                │
-            │   Semantic cache: exact facts + similar wording (pgvector)   │
-            │   Provider routing: policy-based + circuit breaker          │
-            │   JSON schema validation with LLM repair                    │
-            │   Trace emission: Redis Streams + Postgres persistence      │
-            └──────────┬──────────────┬──────────────┬────────────────────┘
-                       │              │              │
-                       ▼              ▼              ▼
-        ┌───────────┐ ┌───────────┐ ┌───────────┐ ┌───────────┐ ┌───────────┐
-        │   OpenAI  │ │   Gemini  │ │    Groq   │ │ llama.cpp │ │    Mock   │
-        │    API    │ │    API    │ │    API    │ │  (local)  │ │           │
-        └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘
-
-   ┌──────────────────────────────┐    ┌────────────────────────────┐
-   │      PLATFORM (Python :8001) │    │     ADMIN UI (React :3000) │
-   │                              │    │                            │
-   │  Auth (JWT sessions, RBAC)   │    │  Dashboard, teams, budget  │
-   │  Team / key / budget CRUD    │    │  Users, pricing, prompts   │
-   │  Prompt registry + versions  │    │  Eval runs, traces         │
-   │  Eval runner + judge         │    │                            │
-   │  Dashboard analytics         │    │  nginx -> static files     │
-   │  Refund agent (auto + manual)│    │  API calls -> platform     │
-   │  Workers: ledger, alerts     │    │                            │
-   └──────────────────────────────┘    └────────────────────────────┘
-
-   ┌──────────────────────────────┐    ┌────────────────────────────┐
-   │   MCP SERVICE (Python :8002) │    │   POSTGRES READ REPLICA    │
-   │                              │    │          (:15433)           │
-   │  Model Context Protocol API  │    │  Streaming replication     │
-   │  Tools: sql_query, traces,   │    │  from primary              │
-   │    analytics, eval results,  │    │  Read-only for MCP service │
-   │    team stats, schema        │    │                            │
-   │  SQL guardrails + validation │    │                            │
-   └──────────────────────────────┘    └────────────────────────────┘
-```
+[ARCHITECTURE.md](ARCHITECTURE.md) has the diagram, the path of a request, the data model, the design decisions with their
+trade-offs, and what happens during outages.
 
 ### Services
 
@@ -219,7 +182,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=localhost" \
 docker compose up -d --build
 ```
 
-This starts thirteen containers: Redis, PostgreSQL (with pgvector), PostgreSQL read replica, database setup (runs once and exits), mock-provider, llama.cpp, ai-service, platform, gateway, mcp-service, admin-ui, Jaeger, and Caddy. On its first start llama.cpp downloads its model (about 470 MB); until that is done, other providers answer.
+This starts fourteen containers: Redis, PostgreSQL (with pgvector), PostgreSQL read replica, database setup (runs once and exits), daily database backup, mock-provider, llama.cpp, ai-service, platform, gateway, mcp-service, admin-ui, Jaeger, and Caddy. On its first start llama.cpp downloads its model (about 470 MB); until that is done, other providers answer.
 
 ### 3. Verify
 
@@ -286,6 +249,8 @@ All configuration is via environment variables. Nothing secret is in the reposit
 | `OPENAI_API_KEY` | No | OpenAI API key (for `gpt-*` models) |
 | `GEMINI_API_KEY` | No | Google Gemini API key (for `gemini-*` models) |
 | `GROQ_API_KEY` | No | Groq API key (for Groq-hosted models) |
+| `CACHE_SIMILARITY_THRESHOLD` | No | How alike two wordings of a question must be to share an answer, 0 to 1 (default: `0.6`) |
+| `CACHE_TTL_SECONDS` | No | How long an answer stays in the semantic cache (default: `3600`) |
 | `CACHE_ENABLED`, `GUARDRAILS_ENABLED` | No | Turn the semantic cache or the guardrails off (default: `true`) |
 | `OTEL_ENABLED` | No | Send a span for every request to Jaeger (default: `true`) |
 | `AI_WORKERS` | No | ai-service processes (default: `4`). Each has up to 5 database connections; keep the total below `max_connections` |
@@ -294,6 +259,7 @@ All configuration is via environment variables. Nothing secret is in the reposit
 | `COOKIE_SECURE` | No | `true` once the portal is on HTTPS (default: `false`) |
 | `TOMATO_TEST_HOOKS` | No | Set to `true` to enable `/api/eval/team` and `/api/eval/providers` |
 | `GATEWAY_PORT` | No | Host port mapped to the gateway (default: `8080`) |
+| `BACKUP_KEEP_DAYS` | No | Days to keep the daily database backups (default: `7`) |
 | `LOG_LEVEL` | No | Log verbosity: `debug`, `info`, `warn`, `error` (default: `info`) |
 
 ---
@@ -425,7 +391,7 @@ Session-based (JWT cookie from `POST /api/auth/login`). Every route and the acce
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/eval/team` | Create team + issue key in one call |
+| POST | `/api/eval/team` | Create team + issue key in one call. The body is optional: `rpm` (default 600), `budget_inr`, `tok_limit`, `blocked_topics`, `name` |
 | GET | `/api/eval/providers` | Fixed list of provider names (accepted by the chaos header) and example models |
 
 ### MCP Service (port 8002)
@@ -476,13 +442,13 @@ Each team is a **tenant** with an auto-assigned numeric ID. Users hold roles per
 
 | Page | Features |
 |------|----------|
-| **Dashboard** | Request count, p50/p95 latency, error rate, total spend, by-team and by-provider breakdowns, timeline chart, recent traces |
+| **Dashboard** | Request count, p50/p95 latency, error rate, cache hit rate, total spend, breakdowns by team (with spend) and by provider, timeline chart, recent traces with route, cost, cache hit and fallback |
 | **Teams** | Create, enable/disable, set token and INR limits, routing policy |
 | **Team Detail** | Budget usage and reset, routing and budget policy, API key management (issue/revoke), members |
 | **Users** | Invite by email, change roles per team, generate password links, disable/enable |
 | **Pricing** | Per-model pricing in micro-INR/1K tokens, input and output rates |
 | **Prompts** | Create and edit with automatic version incrementing, promote versions, render with variables |
-| **Evals** | Create datasets, run evals across prompt versions and models, view accuracy/latency/token summaries |
+| **Evals** | Create datasets, run evals across prompt versions and models, compare accuracy, latency, tokens and cost |
 | **Experiments** | Create A/B experiments between two models, pause and activate them |
 | **Playground** | Interactive chat UI with model selector, prompt template picker, variable substitution, proxied completions |
 
@@ -504,16 +470,17 @@ sleep 5 && docker exec tomato-test-db sh /db/init.sh
 
 | Suite | Command | Needs | Tests | Coverage |
 |-------|---------|-------|-------|----------|
-| ai-service | `python -m pytest tests/ai-service` | nothing | 111 | 98% |
-| platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 156 | 94% |
-| mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 15 | 91% |
+| ai-service | `python -m pytest tests/ai-service` | nothing | 113 | 98% |
+| platform | `TEST_POSTGRES=host:port python -m pytest tests/platform` | Postgres; **empties its tables** | 163 | 95% |
+| mcp-service | `TEST_POSTGRES=host:port python -m pytest tests/mcp-service` | Postgres, only reads | 15 | 92% |
 | Database schema | `DATABASE_ADMIN_URL=... python -m pytest db/tests` | Postgres; leaves rows behind | 26 | row-level security, grants, ledger trigger |
-| Gateway | `TEST_REDIS_URL=redis://host:port/15 go test -race ./...` | Redis; **empties that database and number 14** | 49 | 87% |
+| Gateway | `TEST_REDIS_URL=redis://host:port/15 go test -race ./...` | Redis; **empties that database and number 14** | 50 | 87% |
 | Mock provider | `go test ./...` | nothing | 13 | 68% |
 | End to end | `python -m pytest tests/e2e_test.py` | the running stack with `TOMATO_TEST_HOOKS=true` | 27 | every public API, 50 parallel requests |
 
 Without `TEST_POSTGRES` or `TEST_REDIS_URL` the tests that need them are skipped. Never point them at a database you
-want to keep. CI (`.github/workflows/ci.yml`) runs everything except the end-to-end suite.
+want to keep. CI (`.github/workflows/ci.yml`) runs everything except the end-to-end suite,
+and checks the code with `ruff check` and `gofmt`.
 
 ### Load test results
 
@@ -571,123 +538,13 @@ tomato-ai-platform/
 ├── db/
 │   ├── schema.sql                # Complete database schema: tables, RLS, GRANTs, seed data
 │   ├── init.sh                   # Creates the service logins and applies the schema
+│   ├── backup.sh                 # Daily backup
 │   └── tests/
+├── ARCHITECTURE.md
 ├── tests/                        # One folder per Python service, and e2e_test.py
 ├── Caddyfile                     # Public routes, TLS from certs/
-└── docker-compose.yml            # The full stack: 12 services, plus db init which runs once
+└── docker-compose.yml            # The full stack: 13 services, plus db init which runs once
 ```
-
----
-
-## Data Model
-
-```mermaid
-erDiagram
-    tenants ||--o{ tenant_members : has
-    users ||--o{ tenant_members : "has a role in"
-    users ||--o{ user_links : "sets a password with"
-    tenants ||--o{ api_keys : owns
-    tenants ||--o{ usage_events : "is charged by"
-    api_keys |o--o{ usage_events : caused
-    tenants ||--o| budgets : "has totals in"
-    tenants ||--o{ prompts : owns
-    prompts ||--|{ prompt_versions : "has, one is active"
-    prompts ||--o{ datasets : "is tested by"
-    datasets ||--o{ dataset_cases : contains
-    datasets ||--o{ eval_runs : "is run in"
-    eval_runs ||--o{ eval_results : produces
-    tenants ||--o{ ab_experiments : runs
-    tenants ||--o{ request_traces : "is traced in"
-    tenants ||--o{ cache_entries : "reuses answers from"
-    tenants ||--o{ audit_events : "is audited in"
-    tenants ||--o{ mock_orders : "sells (demo)"
-```
-
-`model_prices` and `server_meta` stand alone. Every tenant-owned table has `tenant_id` first in its primary key, and
-foreign keys include it, so a row cannot point at another tenant's row. `usage_events` is append-only; a trigger keeps
-`budgets` as its running total. Traces have a B-tree on `(tenant_id, created_at)` for the dashboard, a BRIN index on
-time, and partial indexes for experiments and trace ids.
-
----
-
-## Design Decisions
-
-### Patterns
-
-| Pattern | Where |
-|---------|-------|
-| API gateway | One entry point for keys, limits and budgets, in front of all providers |
-| Control plane / data plane | platform writes settings to Postgres and copies them to Redis; the gateway only reads Redis |
-| Adapter | `OpenAIProvider`: every provider speaks the OpenAI format, so one client serves all of them |
-| Strategy | Routing policies, each a ranking of the providers: `default`, `cheapest`, `fastest`, `quality` |
-| Circuit breaker, retry, fallback | A provider that fails 5 times is skipped for 30 s, then gets one trial request. The state is in Redis, so all processes share it |
-| Cache-aside | Semantic cache in ai-service |
-| Repository | `platform/app/stores`: one store per subject (teams, keys, prompts, ...) holds all SQL of the portal |
-| Template method | `CachedStore`: a store whose rows the gateway reads from Redis must say how to `sync()` them |
-| Registry | `@tool` in mcp-service: a tool's name, schema and function are declared in one place |
-| Producer / consumer | Redis Streams between requests and slow work: traces, charges, alerts |
-| Dependency injection | `Services.create()` builds everything once; FastAPI `Depends` gives each route only the stores it uses |
-
-### Why Go for the gateway?
-
-Every API call passes through it. One goroutine per request relays thousands of open streams cheaply, and the binary
-has no framework and runs in a distroless container as nonroot.
-
-### Atomic Lua scripts
-
-`admit.lua` checks the key, the team, the rate limit and the budget in one Redis call, so parallel requests cannot race
-each other. `settle.lua` adds the real usage and, in the same step, writes the charge to the `usage.events` stream. The
-ledger worker saves it in Postgres, once per request id even if it is delivered twice.
-
-### Reservation of budget
-
-`admit.lua` also reserves a rough estimate of the input, so that parallel requests count against each other before any
-of them is charged. `release.lua` gives it back when the request ends, however it ends. Reservations live in their own
-Redis key, which expires after 15 minutes without requests, so a crash of the gateway cannot block a team for good.
-ai-service then counts the input tokens exactly and caps `max_tokens` (`soft` policy) or refuses (`hard`). Parallel
-requests can still overshoot a little, because the length of an answer is not known in advance.
-
-### Semantic cache: when may two prompts share an answer?
-
-Similarity alone is not safe: "offer for Asha, who spent Rs 1200" and "offer for Ravi, who spent Rs 9800" are over 90%
-similar and need different answers. So the cache compares in two steps:
-
-1. **Must be identical**: team, model, parameters, tools, all earlier messages, and every meaningful word of the last
-   message, including names, amounts, dates and "not". These go into a hash.
-2. **May differ**: capitals, punctuation, and openings or endings such as "Hi, could you tell me ... Thanks!". An
-   embedding similarity of at least 0.6 has to confirm the match.
-
-This gives fewer hits than pure similarity, and no answers to a different question. A hit costs no budget. Clients can
-send `X-Tomato-Cache: off` where every answer should be new.
-
-### Concurrency and connection pools
-
-- **Gateway**: goroutines. Traces and settlement run after the response, with a bounded buffer and a graceful shutdown.
-- **Python services**: `asyncio`, one event loop per process. ai-service runs 4 processes. Slow work (cache writes,
-  traces) runs in background tasks.
-- **Postgres**: 4 x 5 connections for ai-service and 10 for platform, without overflow, so at most 30 of 50. Under
-  load a request waits for a free connection instead of failing on `max_connections`. mcp-service uses the replica.
-- **Kept-alive connections**: each server keeps an idle connection longer than its caller does, so a request is never
-  sent on a connection that is just being closed.
-
-### Multi-tenancy
-
-A tenant is a team, identified by a number; 0 stands for all teams. Every database session is opened for one tenant,
-and Row-Level Security hides the rows of all others. Queries still filter by `tenant_id` themselves: the policy is the
-safety net. Redis keys contain the tenant number.
-
----
-
-## Behaviour During Outages
-
-| What fails | What happens |
-|------------|--------------|
-| A provider | The next one answers, also for streams until the first piece of text is sent |
-| All providers | `502 all_providers_failed` |
-| Postgres is down | Completions keep working without cache and experiments. Traces and charges wait in Redis and are saved later. The portal does not work |
-| Postgres does not answer | The same, after at most 1 s for each of the two lookups |
-| Redis | `503 limits_unavailable`: without budgets and limits no request is let through |
-| Redis lost its data | Teams, keys, prices and budget totals are restored from Postgres when platform starts |
 
 ---
 
@@ -696,9 +553,9 @@ safety net. Redis keys contain the tenant number.
 ### Authentication
 
 - **API keys**: SHA-256 hashed before storage (the plaintext is shown once at creation, never stored). Looked up in Redis for hot-path speed; synced from PostgreSQL on startup.
-- **Portal sessions**: HS256 JWT in an `HttpOnly`, `SameSite=Strict`, `Secure` cookie. 8-hour expiry. Contains user ID, tenant ID, and a token version. Incrementing `token_version` invalidates all sessions for that user.
+- **Portal sessions**: HS256 JWT in an `HttpOnly`, `SameSite=Strict` cookie, which is also `Secure` with `COOKIE_SECURE=true`. 8-hour expiry. Contains user ID, tenant ID, and a token version. Incrementing `token_version` invalidates all sessions for that user.
 - **Service-to-service**: Shared `INTERNAL_TOKEN`, sent as `X-Tomato-Internal-Token` from gateway and platform to ai-service, and as a Bearer token to mcp-service. Never forwarded to clients.
-- **Cross-site protection**: Middleware refuses `POST`/`PUT`/`PATCH`/`DELETE` from wrong `Origin`. The cookie is `Secure` with a `__Host-` prefix unless `TOMATO_COOKIE_SECURE=false`, which the root `docker-compose.yml` sets because the portal is also served over plain HTTP.
+- **Cross-site protection**: Middleware refuses `POST`/`PUT`/`PATCH`/`DELETE` from wrong `Origin`. With `COOKIE_SECURE=true` the cookie is `Secure` and has a `__Host-` prefix. The default is `false`, because the portal is also served over plain HTTP.
 
 ### Authorization
 
@@ -727,6 +584,18 @@ safety net. Redis keys contain the tenant number.
 - Database passwords are set via `\getenv` in psql (never in a process list).
 - The `hide_input_in_errors: True` setting in Pydantic prevents leaking config values in validation errors.
 
+### Backups
+
+The `backup` service saves the database once a day to the volume `postgres-backups` and deletes backups after
+`BACKUP_KEEP_DAYS`. It turns unhealthy when the newest one is more than 26 hours old. To go back to one:
+
+```bash
+docker compose exec backup ls -l /backups
+docker compose stop gateway ai-service platform
+docker compose exec backup pg_restore --clean --if-exists --single-transaction -d tomato /backups/<file>
+docker compose up -d
+```
+
 ---
 
 ## Known Limitations
@@ -740,7 +609,8 @@ safety net. Redis keys contain the tenant number.
 - **The semantic cache** recognises the same question in slightly different wording, not a real paraphrase. That would need an embedding model plus a second check of the match.
 - **Rate limits** count per clock minute, so a key can use two minutes' worth around the turn of a minute.
 - **Playground** requests run as the team but do not use its budget or rate limit.
-- **Traces** in Postgres are kept forever, and there is no scheduled backup.
+- **Traces** in Postgres are kept forever.
+- **Backups** are on the same server as the database. They help against a mistake, not against losing the server.
 - **One server**: every service runs once, so a restart of Redis or of the gateway is a short interruption.
 
 ---
@@ -762,4 +632,4 @@ safety net. Redis keys contain the tenant number.
 
 ## License
 
-MIT
+[MIT](LICENSE)

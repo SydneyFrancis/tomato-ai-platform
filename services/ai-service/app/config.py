@@ -36,7 +36,6 @@ POLICY_RANKS = {
     "quality": (PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_LLAMACPP),
 }
 
-CACHE_TTL_SECONDS = 3600
 # Owns records of requests with no tenant. Same value as in platform and gateway.
 PLATFORM_TENANT = 0
 TOKENS_PER_PRICE = 1000  # prices are micro-INR per 1000 tokens
@@ -61,7 +60,8 @@ class Settings(BaseSettings):
     test_hooks: bool = False
     cache_enabled: bool = True
     # Applies after every meaningful word already matched exactly (see cache.py).
-    cache_similarity_threshold: float = 0.6
+    cache_similarity_threshold: float = Field(0.6, ge=0, le=1)
+    cache_ttl_seconds: int = Field(3600, gt=0)
     guardrails_enabled: bool = True
     default_provider: str = PROVIDER_OPENAI
     mock_provider_url: str = ""

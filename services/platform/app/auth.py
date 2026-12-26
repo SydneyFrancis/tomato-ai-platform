@@ -24,6 +24,8 @@ SECURE_COOKIE_NAME = "__Host-tomato_session"
 REQUIRED_CLAIMS = ("exp", "iat", "sub", "ver", "jti")
 # The tenant the page is showing. Not trusted: it only catches a page left open after a switch in another tab.
 SHOWN_TENANT_HEADER = "X-Tenant-Id"
+# The test hooks have no login, so another site gains nothing by calling them.
+HOOKS_PATH = "/api/eval/"
 CHANGING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -140,7 +142,8 @@ async def block_cross_site_changes(request: Request, call_next: Callable) -> Res
     """Refuse changes sent by another site: SameSite cookies do not cover login itself."""
     settings = request.app.state.services.settings
 
-    if request.method in CHANGING_METHODS and request.url.path.startswith("/api/"):
+    path = request.url.path
+    if request.method in CHANGING_METHODS and path.startswith("/api/") and not path.startswith(HOOKS_PATH):
         origin = request.headers.get("Origin")
         if origin is not None and origin != settings.portal_origin:
             return JSONResponse({"detail": f"Open the portal at {settings.portal_origin}"}, status_code=403)

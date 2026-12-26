@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, Dataset, EvalRun, EvalSummaryRow } from "../api";
+import { api, Dataset, EvalRun, EvalSummaryRow, formatINR } from "../api";
 import { capitalize, DARK_BUTTON, ErrorText, FORM_CARD, INPUT, Pill, PRIMARY_BUTTON, useAction } from "../components/ui";
 import { useSession } from "../session";
 
@@ -146,6 +146,7 @@ export default function Evals() {
                             <th className="pb-2">Judge</th>
                             <th className="pb-2">Avg Latency</th>
                             <th className="pb-2">Tokens</th>
+                            <th className="pb-2">Cost</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -160,6 +161,7 @@ export default function Evals() {
                               <td className="py-2 font-medium">{percent(s.avg_judge_score)}</td>
                               <td className="py-2">{s.avg_latency_ms.toFixed(1)}ms</td>
                               <td className="py-2">{s.total_tokens}</td>
+                              <td className="py-2">{formatINR(s.cost_micro)}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -177,7 +179,7 @@ export default function Evals() {
                               case:{res.case_index} v{res.version} {res.model}
                               {res.error ? <span className="text-red-600 ml-2">ERR: {res.error}</span> : (
                                 <span className="ml-2">
-                                  safe={res.safety_score ?? "—"} truth={res.truthfulness_score ?? "—"} acc={res.accuracy ?? "—"} judge={res.judge_score ?? "—"} lat={res.latency_ms}ms tok={res.total_tokens}
+                                  safe={res.safety_score ?? "—"} truth={res.truthfulness_score ?? "—"} acc={res.accuracy ?? "—"} judge={res.judge_score ?? "—"} lat={res.latency_ms}ms tok={(res.prompt_tokens ?? 0) + (res.completion_tokens ?? 0)}
                                 </span>
                               )}
                             </div>

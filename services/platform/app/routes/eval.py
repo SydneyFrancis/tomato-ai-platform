@@ -1,32 +1,46 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field, ValidationError
 
 from ..auth import require_test_hooks
-from ..config import DEFAULT_INR_LIMIT, DEFAULT_RPM, DEFAULT_TOK_LIMIT, MICRO_INR
+from ..config import DEFAULT_INR_LIMIT, DEFAULT_TOK_LIMIT, MICRO_INR
 from ..deps import get_keys, get_teams
 from ..stores import KeyStore, TeamStore
+
+# Higher than for a normal key, so that a whole test suite can run on one key.
+EVAL_RPM = 600
 
 router = APIRouter(prefix="/api/eval", tags=["eval"], dependencies=[Depends(require_test_hooks)])
 
 
-@router.post("/team")
-async def eval_create_team(request: Request, teams: TeamStore = Depends(get_teams), api_keys: KeyStore = Depends(get_keys)):
-    """Create a new team, with an optional name, and issue its first key.
+class EvalTeam(BaseModel):
+    name: str = ""
+    rpm: int = Field(EVAL_RPM, ge=0)
+    tok_limit: int = Field(DEFAULT_TOK_LIMIT, ge=0)
+    budget_inr: float = Field(DEFAULT_INR_LIMIT, ge=0)
+    blocked_topics: list[str] = []
 
-    Every field is optional: name, rpm, tok_limit, budget_inr, blocked_topics.
-    """
-    body = await request.json()
-    budget_inr = body.get("budget_inr", DEFAULT_INR_LIMIT)
-    inr_micro = int(budget_inr * MICRO_INR)
-    tok_limit = body.get("tok_limit", DEFAULT_TOK_LIMIT)
+
+async def eval_team(request: Request) -> EvalTeam:
+    """The body may be missing, and needs no content type."""
+    try:
+        return EvalTeam.model_validate_json(await request.body() or b"{}")
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False, include_input=False)) from exc
+
+
+@router.post("/team")
+async def eval_create_team(
+    body: EvalTeam = Depends(eval_team),
+    teams: TeamStore = Depends(get_teams),
+    api_keys: KeyStore = Depends(get_keys),
+):
+    """Create a new team and issue its first key."""
     team = await teams.create_team(
-        str(body.get("name", "")),
-        tok_limit=tok_limit,
-        inr_limit_micro=inr_micro,
+        body.name, tok_limit=body.tok_limit, inr_limit_micro=int(body.budget_inr * MICRO_INR),
     )
-    blocked = body.get("blocked_topics")
-    if blocked:
-        await teams.set_blocked_topics(team["tenant_id"], blocked)
-    key_data = await api_keys.issue_key(team["tenant_id"], rpm=body.get("rpm", DEFAULT_RPM))
+    if body.blocked_topics:
+        await teams.set_blocked_topics(team["tenant_id"], body.blocked_topics)
+    key_data = await api_keys.issue_key(team["tenant_id"], rpm=body.rpm)
     return {"api_key": key_data["api_key"], "team": team, "key": key_data}
 
 

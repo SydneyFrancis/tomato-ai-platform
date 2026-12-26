@@ -654,6 +654,7 @@ def test_prompt_versions(admin):
 def test_eval_run_compares_versions(admin):
     admin.post("/api/auth/switch", json={"tenant_id": SEARCH})
     admin.post("/api/prompts", json={"prompt_id": "greet", "name": "n", "template": "Capital of {{c}}?"})
+    run(admin, app.state.services.prices.set_pricing, "__default__", 1000, 2000)
     admin.put("/api/prompts/greet", json={"template": "Tell me: capital of {{c}}?"})
     admin.post("/api/datasets", json={"dataset_id": "d", "name": "n", "prompt_id": "greet", "cases": [
         {"variables": {"c": "France"}, "expected": "Paris"}, {"variables": {"c": "Spain"}, "expected": "Madrid"}]})
@@ -661,6 +662,7 @@ def test_eval_run_compares_versions(admin):
     def gateway(request):
         body = json.loads(request.content)
         assert request.headers["Authorization"] == "Bearer k"
+        assert request.headers["X-Tomato-Cache"] == "off"
         prompt = body["messages"][-1]["content"]
         if prompt.endswith("Score:"):
             return httpx.Response(200, json={"choices": [{"message": {"content": "0.5"}}]})
@@ -687,6 +689,7 @@ def test_eval_run_compares_versions(admin):
             rows = admin.get(f"/api/eval-runs/{run_id}/summary").json()["summary"]
             assert [(r["version"], r["model"], r["cases"], r["total_tokens"]) for r in rows] == [(1, "m", 2, 24), (2, "m", 2, 24)]
             assert rows[0]["avg_accuracy"] == 0.5
+            assert rows[0]["cost_micro"] == 2 * 14  # per case: 10 tokens in at 1000 and 2 out at 2000 per 1000 tokens
             assert (rows[0]["avg_judge_score"] is None) == (judge is None)
     assert [r["run_id"] for r in admin.get("/api/eval-runs").json()][0] == run_id
 

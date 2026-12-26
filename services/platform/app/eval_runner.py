@@ -156,7 +156,8 @@ class _Gateway:
         return await self.client.post(
             f"{self.url}/v1/chat/completions",
             json={"model": model, "messages": messages, **params},
-            headers={"Authorization": f"Bearer {self.api_key}"},
+            # A cached answer would show the speed of the cache, not of the model.
+            headers={"Authorization": f"Bearer {self.api_key}", "X-Tomato-Cache": "off"},
         )
 
 

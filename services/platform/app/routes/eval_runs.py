@@ -1,19 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import secrets
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import require_tenant
-from ..config import Settings
-from ..deps import get_evals, get_prompts, get_settings, or_404
+from ..config import TOKENS_PER_PRICE, Settings
+from ..deps import get_evals, get_prices, get_prompts, get_settings, or_404
 from ..eval_runner import EvalSpec, run_eval
 from ..roles import READ, WRITE, Session
-from ..stores import EvalStore, PromptStore
+from ..stores import EvalStore, PriceStore, PromptStore
 
 router = APIRouter(prefix="/api/eval-runs", tags=["eval-runs"])
+
+# asyncio keeps only weak references to tasks, so runs are held here until they finish.
+_running: set[asyncio.Task] = set()
 
 
 def _average(results: list[dict], name: str, digits: int) -> float | None:
@@ -22,7 +26,12 @@ def _average(results: list[dict], name: str, digits: int) -> float | None:
     return round(sum(values) / len(values), digits) if values else None
 
 
-def _averages(results: list[dict]) -> dict:
+def _cost_micro(result: dict, price: dict) -> int:
+    used = result["prompt_tokens"] * price["in_micro_per_1k"] + result["completion_tokens"] * price["out_micro_per_1k"]
+    return math.ceil(used / TOKENS_PER_PRICE)
+
+
+def _averages(results: list[dict], price: dict) -> dict:
     return {
         "cases": len(results),
         "avg_accuracy": _average(results, "accuracy", 3),
@@ -31,6 +40,7 @@ def _averages(results: list[dict]) -> dict:
         "avg_judge_score": _average(results, "judge_score", 3),
         "avg_latency_ms": _average(results, "latency_ms", 1),
         "total_tokens": sum(r["prompt_tokens"] + r["completion_tokens"] for r in results),
+        "cost_micro": sum(_cost_micro(r, price) for r in results),
     }
 
 
@@ -54,7 +64,9 @@ async def start_eval_run(
     run = await evals.create_eval_run(
         session.tenant_id, run_id, body.prompt_id, body.dataset_id, body.versions, body.models,
     )
-    asyncio.create_task(run_eval(prompts, evals, settings.gateway_url, session.tenant_id, run_id, body))
+    task = asyncio.create_task(run_eval(prompts, evals, settings.gateway_url, session.tenant_id, run_id, body))
+    _running.add(task)
+    task.add_done_callback(_running.discard)
     return run
 
 
@@ -69,7 +81,12 @@ async def get_eval_run(run_id: str, session: Session = Depends(require_tenant(RE
 
 
 @router.get("/{run_id}/summary")
-async def eval_run_summary(run_id: str, session: Session = Depends(require_tenant(READ)), evals: EvalStore = Depends(get_evals)):
+async def eval_run_summary(
+    run_id: str,
+    session: Session = Depends(require_tenant(READ)),
+    evals: EvalStore = Depends(get_evals),
+    prices: PriceStore = Depends(get_prices),
+):
     run = or_404(await evals.get_eval_run(session.tenant_id, run_id), "Eval run not found")
     groups: dict[tuple[int, str], list[dict]] = defaultdict(list)
     for result in run["results"]:
@@ -81,7 +98,7 @@ async def eval_run_summary(run_id: str, session: Session = Depends(require_tenan
         "prompt_id": run["prompt_id"],
         "dataset_id": run["dataset_id"],
         "summary": [
-            {"version": version, "model": model, **_averages(results)}
+            {"version": version, "model": model, **_averages(results, await prices.price_of(model))}
             for (version, model), results in sorted(groups.items(), key=lambda g: f"v{g[0][0]}_{g[0][1]}")
         ],
     }

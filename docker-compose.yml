@@ -101,6 +101,31 @@ services:
       postgres:
         condition: service_healthy
 
+  backup:
+    logging: *logging
+    image: pgvector/pgvector:pg17
+    init: true
+    command: ["sh", "/db/backup.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: tomato_owner
+      PGDATABASE: tomato
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
+    volumes:
+      - ./db:/db:ro
+      - postgres-backups:/backups
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:  # unhealthy when the newest backup is more than 26 hours old
+      test: ["CMD-SHELL", "find /backups -name 'tomato-*.dump' -mmin -1560 | grep -q ."]
+      interval: 1m
+      timeout: 5s
+      retries: 3
+      start_period: 1m
+    restart: unless-stopped
+
   mock-provider:
     logging: *logging
     build: ./services/mock-provider
@@ -161,6 +186,8 @@ services:
       TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-gemini}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
       TOMATO_CACHE_ENABLED: ${CACHE_ENABLED:-true}
+      TOMATO_CACHE_SIMILARITY_THRESHOLD: ${CACHE_SIMILARITY_THRESHOLD:-0.6}
+      TOMATO_CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-3600}
       TOMATO_GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
       TOMATO_OTEL_ENABLED: ${OTEL_ENABLED:-true}
       TOMATO_OTEL_ENDPOINT: http://jaeger:4317
@@ -286,4 +313,5 @@ volumes:
   redis-data:
   postgres-data:
   postgres-readonly-data:
+  postgres-backups:
   llamacpp-models:

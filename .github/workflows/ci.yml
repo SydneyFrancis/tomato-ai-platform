@@ -7,6 +7,13 @@ on:
     branches: [main, develop]
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx run ruff==0.17.8 check --output-format github
+      - run: test -z "$(gofmt -l services | tee /dev/stderr)"
+
   go:
     runs-on: ubuntu-latest
     strategy:
@@ -84,7 +91,7 @@ jobs:
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-    needs: [go, python, database, docker-build]
+    needs: [lint, go, python, database, docker-build]
     runs-on: ubuntu-latest
     env:
       SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}

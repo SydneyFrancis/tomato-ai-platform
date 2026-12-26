@@ -33,6 +33,24 @@ def test_hooks_on_issues_key(client, mock_store):
     assert resp.json()["api_key"] == "sk-1-abc"
 
 
+@pytest.mark.parametrize("request_args", [
+    {}, {"content": b"", "headers": {"Content-Type": "application/json"}}, {"json": {}},
+    {"content": b'{"rpm": 600}', "headers": {"Content-Type": "application/x-www-form-urlencoded"}},
+])
+def test_the_body_is_optional(client, mock_store, request_args):
+    with patch("app.main.settings.test_hooks", True):
+        resp = client.post("/api/eval/team", **request_args)
+    assert (resp.status_code, resp.json().get("api_key")) == (200, "sk-1-abc")
+    mock_store.issue_key.assert_awaited_once_with(1, rpm=600)
+
+
+@pytest.mark.parametrize("body", [b"not json", b'{"rpm": -1}', b'{"budget_inr": "a lot"}'])
+def test_a_wrong_body_is_refused(client, mock_store, body):
+    with patch("app.main.settings.test_hooks", True):
+        assert client.post("/api/eval/team", content=body).status_code == 422
+    mock_store.create_team.assert_not_called()
+
+
 def test_team_gets_the_limits_and_topics_it_asked_for(client):
     s = AsyncMock()
     s.create_team = AsyncMock(return_value={"tenant_id": 1, "name": "demo", "inr_limit_micro": 2_500_000})

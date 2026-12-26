@@ -151,7 +151,6 @@ export interface EvalResult {
   latency_ms: number;
   prompt_tokens?: number;
   completion_tokens?: number;
-  total_tokens?: number;
   error?: string;
 }
 
@@ -165,6 +164,7 @@ export interface EvalSummaryRow {
   avg_judge_score: number | null;
   avg_latency_ms: number;
   total_tokens: number;
+  cost_micro: number;
 }
 
 export interface Experiment {
@@ -201,6 +201,7 @@ export interface ProviderAnalytics {
 
 export interface TeamAnalytics extends ProviderAnalytics {
   tokens: number;
+  cost_micro: number;
 }
 
 export interface TimelineBucket {
@@ -216,6 +217,8 @@ export interface DashboardAnalytics {
   total_requests: number;
   total_errors: number;
   error_rate: number;
+  cache_hit_rate: number;
+  fallback_rate: number;
   latency: LatencyStats;
   by_team: Record<string, TeamAnalytics>;
   by_provider: Record<string, ProviderAnalytics>;
@@ -236,6 +239,11 @@ export interface TraceEvent {
   completion_tokens: number;
   prompt_preview?: string;
   response_preview?: string;
+  /** Missing in traces of requests that the gateway refused itself. */
+  policy?: string;
+  cost_micro?: number;
+  cache_hit?: boolean;
+  fallback?: boolean;
   ts: number;
 }
 
@@ -248,8 +256,9 @@ export interface Budget {
   inr_used_micro: number;
 }
 
+/** Amounts below one paisa keep six digits, because most single requests cost less than that. */
 export function formatINR(micro: number): string {
-  return "\u20B9" + (micro / 1_000_000).toFixed(2);
+  return "\u20B9" + (micro / 1_000_000).toFixed(micro > 0 && micro < 10_000 ? 6 : 2);
 }
 
 export interface Message {

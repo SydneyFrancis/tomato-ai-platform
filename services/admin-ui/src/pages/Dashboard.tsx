@@ -130,11 +130,12 @@ export default function Dashboard() {
       </div>
 
       {/* Top-level stats */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
         <StatCard label="Requests" value={analytics.total_requests.toLocaleString()} sub={`in ${window}`} />
         <StatCard label="p50 latency" value={`${analytics.latency.p50}ms`} />
         <StatCard label="p95 latency" value={`${analytics.latency.p95}ms`} />
         <StatCard label="Error rate" value={`${analytics.error_rate}%`} sub={`${analytics.total_errors} errors`} />
+        <StatCard label="Cache hits" value={`${analytics.cache_hit_rate}%`} sub={`${analytics.fallback_rate}% used a fallback`} />
         <StatCard label="Spend" value={formatINR(stats.total_inr_used_micro)} sub={`${stats.total_teams} teams`} />
       </div>
 
@@ -198,6 +199,7 @@ export default function Dashboard() {
                 <th className="px-4 py-2 text-left">Team</th>
                 <th className="px-4 py-2 text-right">Requests</th>
                 <th className="px-4 py-2 text-right">Tokens</th>
+                <th className="px-4 py-2 text-right">Spend</th>
                 <th className="px-4 py-2 text-right">p50</th>
                 <th className="px-4 py-2 text-right">p95</th>
                 <th className="px-4 py-2 text-right">Errors</th>
@@ -210,6 +212,7 @@ export default function Dashboard() {
                   <td className="px-4 py-2 font-mono text-xs">{t.name}</td>
                   <td className="px-4 py-2 text-right">{t.requests}</td>
                   <td className="px-4 py-2 text-right">{t.tokens.toLocaleString()}</td>
+                  <td className="px-4 py-2 text-right">{formatINR(t.cost_micro)}</td>
                   <td className="px-4 py-2 text-right text-gray-500">{t.latency.p50}ms</td>
                   <td className="px-4 py-2 text-right text-gray-500">{t.latency.p95}ms</td>
                   <td className="px-4 py-2 text-right">{t.errors}</td>
@@ -236,6 +239,7 @@ export default function Dashboard() {
               <th className="px-4 py-3 text-right">Status</th>
               <th className="px-4 py-3 text-right">Latency</th>
               <th className="px-4 py-3 text-right">Tokens</th>
+              <th className="px-4 py-3 text-right">Cost</th>
             </tr>
           </thead>
           <tbody className="divide-y">
@@ -253,10 +257,11 @@ export default function Dashboard() {
                 </td>
                 <td className="px-4 py-2 text-right text-gray-500">{t.latency_ms.toFixed(0)}ms</td>
                 <td className="px-4 py-2 text-right">{t.prompt_tokens + t.completion_tokens}</td>
+                <td className="px-4 py-2 text-right">{formatINR(t.cost_micro ?? 0)}</td>
               </tr>
               {expandedTrace === t._id && (
                 <tr className="bg-gray-50">
-                  <td colSpan={7} className="px-6 py-3">
+                  <td colSpan={8} className="px-6 py-3">
                     <div className="grid grid-cols-2 gap-4 text-xs">
                       <div>
                         <p className="text-gray-500 uppercase font-medium mb-1">Request ID</p>
@@ -269,6 +274,10 @@ export default function Dashboard() {
                       <div>
                         <p className="text-gray-500 uppercase font-medium mb-1">Tokens</p>
                         <p>Prompt: {t.prompt_tokens} | Completion: {t.completion_tokens} | Total: {t.prompt_tokens + t.completion_tokens}</p>
+                        {t.policy && <>
+                          <p className="text-gray-500 uppercase font-medium mt-2 mb-1">Route</p>
+                          <p>Policy: {t.policy} | Cache hit: {t.cache_hit ? "yes" : "no"} | Fallback: {t.fallback ? "yes" : "no"}</p>
+                        </>}
                       </div>
                       {t.prompt_preview && <div>
                         <p className="text-gray-500 uppercase font-medium mb-1">Prompt preview</p>

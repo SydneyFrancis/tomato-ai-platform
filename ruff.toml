@@ -1,0 +1,13 @@
+line-length = 120
+target-version = "py312"
+
+[lint]
+# Mistakes (E, W, F), likely bugs (B), blocking calls in async code (ASYNC), and functions that do too much (C90)
+select = ["E", "W", "F", "B", "ASYNC", "C90"]
+ignore = [
+    "B008",  # Depends() in a parameter's default is how FastAPI injects dependencies
+    "E501",  # SQL and test data read better on one line
+]
+
+[lint.mccabe]
+max-complexity = 15

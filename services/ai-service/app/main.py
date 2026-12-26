@@ -73,7 +73,7 @@ async def lifespan(app: FastAPI):
 
     cache = None
     if settings.cache_enabled:
-        cache = SemanticCache(db, rdb, settings.cache_similarity_threshold)
+        cache = SemanticCache(db, rdb, settings.cache_similarity_threshold, settings.cache_ttl_seconds)
         log.info("semantic cache enabled (threshold=%.2f, pgvector)", settings.cache_similarity_threshold)
     if settings.otel_enabled:
         otel_exporter.init(settings.otel_endpoint)

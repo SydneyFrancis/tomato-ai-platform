@@ -140,7 +140,7 @@ async def sql_query(
         try:
             result = await session.execute(text(query))
             columns = list(result.keys())
-            rows = [dict(zip(columns, row)) for row in result.fetchall()]
+            rows = [dict(zip(columns, row, strict=True)) for row in result.fetchall()]
         except Exception as exc:
             return {"error": str(exc)}
     return {"columns": columns, "rows": rows, "row_count": len(rows)}
@@ -333,7 +333,7 @@ async def get_eval_results(
                 f"LIMIT {limit}"
             ), {"tid": tenant_id})
         columns = list(result.keys())
-        rows = [dict(zip(columns, row)) for row in result.fetchall()]
+        rows = [dict(zip(columns, row, strict=True)) for row in result.fetchall()]
     for row in rows:
         for k, v in row.items():
             if hasattr(v, "isoformat"):
@@ -364,7 +364,7 @@ async def get_team_stats(
         row = result.fetchone()
     if not row:
         return {"error": f"tenant {tenant_id} not found"}
-    team = dict(zip(result.keys(), row))
+    team = dict(zip(result.keys(), row, strict=True))
     budget = await ctx.rdb.hgetall(f"bud:{tenant_id}")
     team["tok_used"] = int(budget.get("tok_used", 0))
     team["inr_used_micro"] = int(budget.get("inr_used_micro", 0))
@@ -443,7 +443,8 @@ async def get_experiment_metrics(
             WHERE tenant_id = :tid AND experiment_id = :eid AND variant IS NOT NULL
             GROUP BY variant ORDER BY variant
         """), {"tid": tenant_id, "eid": experiment_id})).fetchall()
-    experiment = dict(zip(["experiment_id", "name", "status", "traffic_pct", "variant_a", "variant_b"], exp))
+    fields = ("experiment_id", "name", "status", "traffic_pct", "variant_a", "variant_b")
+    experiment = dict(zip(fields, exp, strict=True))
     return {
         "experiment": experiment,
         "metrics": {

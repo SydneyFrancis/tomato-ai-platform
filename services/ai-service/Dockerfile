@@ -10,6 +10,7 @@ ENV TIKTOKEN_CACHE_DIR=/srv/tiktoken
 RUN python -c "import tiktoken; [tiktoken.get_encoding(n) for n in ('cl100k_base', 'o200k_base')]"
 
 COPY app/ app/
+USER nobody
 
 EXPOSE 8000
 

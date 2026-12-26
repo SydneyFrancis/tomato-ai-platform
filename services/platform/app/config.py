@@ -2,6 +2,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings
 
 MICRO_INR = 1_000_000
+TOKENS_PER_PRICE = 1000  # prices are micro-INR per 1000 tokens
 DEFAULT_RPM = 60
 DEFAULT_TOK_LIMIT = 1_000_000
 DEFAULT_INR_LIMIT = 500

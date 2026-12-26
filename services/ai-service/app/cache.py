@@ -22,7 +22,6 @@ import redis.asyncio as aioredis
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from .config import CACHE_TTL_SECONDS
 from .database import lookup, tenant_session
 from .schemas import PASSTHROUGH_FIELDS
 
@@ -102,10 +101,11 @@ class CacheKey:
 class SemanticCache:
     """Never raises: when Postgres is down or slow every lookup is a miss."""
 
-    def __init__(self, db: async_sessionmaker, rdb: aioredis.Redis, threshold: float):
+    def __init__(self, db: async_sessionmaker, rdb: aioredis.Redis, threshold: float, ttl_seconds: int):
         self._db = db
         self._rdb = rdb
         self._threshold = threshold
+        self._ttl_seconds = ttl_seconds
 
     async def get(self, key: CacheKey, tenant_id: int) -> dict | None:
         try:
@@ -128,7 +128,7 @@ class SemanticCache:
             async with tenant_session(self._db, tenant_id) as session:
                 await session.execute(SAVE_ANSWER, {
                     "tid": tenant_id, "ctx": key.context_hash, "txt": key.text_hash,
-                    "vec": key.vector, "resp": json.dumps(answer), "ttl": CACHE_TTL_SECONDS,
+                    "vec": key.vector, "resp": json.dumps(answer), "ttl": self._ttl_seconds,
                 })
                 await session.execute(DROP_EXPIRED, {"tid": tenant_id})
                 await session.commit()
