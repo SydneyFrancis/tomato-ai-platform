@@ -705,58 +705,65 @@ class Store:
         traffic_pct: int, variant_a: dict, variant_b: dict,
     ) -> dict:
         from .models import AbExperiment
-        exp = AbExperiment(
-            tenant_id=tenant_id, experiment_id=experiment_id, name=name,
-            traffic_pct=traffic_pct, variant_a=variant_a, variant_b=variant_b,
-        )
-        self.db.add(exp)
-        await self.db.flush()
-        return self._exp_dict(exp)
+        async with self.Session() as session:
+            exp = AbExperiment(
+                tenant_id=tenant_id, experiment_id=experiment_id, name=name,
+                traffic_pct=traffic_pct, variant_a=variant_a, variant_b=variant_b,
+            )
+            session.add(exp)
+            await session.commit()
+            await session.refresh(exp)
+            return self._exp_dict(exp)
 
     async def list_experiments(self, tenant_id: int) -> list[dict]:
         from .models import AbExperiment
-        q = select(AbExperiment).where(AbExperiment.tenant_id == tenant_id)
-        rows = (await self.db.execute(q)).scalars().all()
-        return [self._exp_dict(e) for e in rows]
+        async with self.Session() as session:
+            q = select(AbExperiment).where(AbExperiment.tenant_id == tenant_id)
+            rows = (await session.execute(q)).scalars().all()
+            return [self._exp_dict(e) for e in rows]
 
     async def get_experiment(self, tenant_id: int, experiment_id: str) -> dict | None:
         from .models import AbExperiment
-        q = select(AbExperiment).where(
-            AbExperiment.tenant_id == tenant_id,
-            AbExperiment.experiment_id == experiment_id,
-        )
-        exp = (await self.db.execute(q)).scalar_one_or_none()
-        return self._exp_dict(exp) if exp else None
+        async with self.Session() as session:
+            q = select(AbExperiment).where(
+                AbExperiment.tenant_id == tenant_id,
+                AbExperiment.experiment_id == experiment_id,
+            )
+            exp = (await session.execute(q)).scalar_one_or_none()
+            return self._exp_dict(exp) if exp else None
 
     async def update_experiment(self, tenant_id: int, experiment_id: str, **fields) -> dict | None:
         from .models import AbExperiment
-        q = select(AbExperiment).where(
-            AbExperiment.tenant_id == tenant_id,
-            AbExperiment.experiment_id == experiment_id,
-        )
-        exp = (await self.db.execute(q)).scalar_one_or_none()
-        if not exp:
-            return None
-        for k, v in fields.items():
-            if v is not None and hasattr(exp, k):
-                setattr(exp, k, v)
-        await self.db.flush()
-        return self._exp_dict(exp)
+        async with self.Session() as session:
+            q = select(AbExperiment).where(
+                AbExperiment.tenant_id == tenant_id,
+                AbExperiment.experiment_id == experiment_id,
+            )
+            exp = (await session.execute(q)).scalar_one_or_none()
+            if not exp:
+                return None
+            for k, v in fields.items():
+                if v is not None and hasattr(exp, k):
+                    setattr(exp, k, v)
+            await session.commit()
+            await session.refresh(exp)
+            return self._exp_dict(exp)
 
     async def experiment_metrics(self, tenant_id: int, experiment_id: str) -> dict:
-        q = text("""
-            SELECT variant,
-                   count(*)                                      AS requests,
-                   count(*) FILTER (WHERE status >= 400)         AS errors,
-                   percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_ms) AS p50,
-                   percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95,
-                   avg(latency_ms)                               AS avg_latency,
-                   sum(prompt_tokens + completion_tokens)        AS total_tokens
-            FROM request_traces
-            WHERE tenant_id = :tid AND experiment_id = :eid AND variant IS NOT NULL
-            GROUP BY variant ORDER BY variant
-        """)
-        rows = (await self.db.execute(q, {"tid": tenant_id, "eid": experiment_id})).fetchall()
+        async with self.Session() as session:
+            q = text("""
+                SELECT variant,
+                       count(*)                                      AS requests,
+                       count(*) FILTER (WHERE status >= 400)         AS errors,
+                       percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_ms) AS p50,
+                       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95,
+                       avg(latency_ms)                               AS avg_latency,
+                       sum(prompt_tokens + completion_tokens)        AS total_tokens
+                FROM request_traces
+                WHERE tenant_id = :tid AND experiment_id = :eid AND variant IS NOT NULL
+                GROUP BY variant ORDER BY variant
+            """)
+            rows = (await session.execute(q, {"tid": tenant_id, "eid": experiment_id})).fetchall()
         return {
             row.variant: {
                 "requests": row.requests, "errors": row.errors,
