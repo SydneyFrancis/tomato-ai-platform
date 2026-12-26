@@ -11,7 +11,7 @@ MODEL_PREFIXES = {
     PROVIDER_OPENAI: ("gpt-4", "gpt-3.5-turbo"),
     PROVIDER_GEMINI: ("gemini-",),
     PROVIDER_GROQ: ("qwen/qwen3", "allam-2", "openai/gpt-oss"),
-    PROVIDER_LLAMACPP: ("qwen3.5",),
+    PROVIDER_LLAMACPP: ("qwen2.5",),
 }
 DEFAULT_MODEL = "gpt-4o-mini"
 # What a cloud provider is asked for when it does not serve the requested model.
@@ -27,10 +27,10 @@ TOOL_CALL_FIELDS = {
     PROVIDER_GEMINI: {"extra_content": {"google": {"thought_signature": "skip_thought_signature_validator"}}},
 }
 
-# Under the default policy the model name picks the first provider.
+# Under the default policy the model name picks the first provider. Cheapest: free tiers, our own small model, then paid.
 POLICY_DEFAULT = "default"
 POLICY_RANKS = {
-    "cheapest": (PROVIDER_LLAMACPP, PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI),
+    "cheapest": (PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_LLAMACPP, PROVIDER_OPENAI),
     "fastest": (PROVIDER_GROQ, PROVIDER_GEMINI, PROVIDER_OPENAI, PROVIDER_LLAMACPP),
     "quality": (PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_LLAMACPP),
 }

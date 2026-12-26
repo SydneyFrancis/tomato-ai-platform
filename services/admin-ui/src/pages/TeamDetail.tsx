@@ -10,7 +10,7 @@ const NEW_KEY_RPM = 60;
 /** Policy name and what it does. */
 const ROUTING_POLICIES = {
   default: "Routes based on model name (default)",
-  cheapest: "Prefers lowest-cost providers (self-hosted first)",
+  cheapest: "Prefers lowest-cost providers (free tiers, then self-hosted)",
   fastest: "Prefers lowest-latency providers (Groq first)",
   quality: "Prefers highest-quality providers (OpenAI first)",
 };

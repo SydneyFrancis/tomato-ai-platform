@@ -122,23 +122,20 @@ services:
     deploy:
       resources:
         limits:
-          memory: 3.5g
+          memory: 2g
     command:
       - "--host"
       - "0.0.0.0"
       - "--port"
       - "8787"
       - "--hf-repo"  # downloaded on the first start
-      - "unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
+      - "Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M"
       - "--alias"
-      - "qwen3.5:4b"
+      - "qwen2.5:0.5b"
       - "--ctx-size"
-      - "8192"
+      - "2048"
       - "--threads"
       - "1"
-      - "--no-mmproj"  # text only
-      - "--reasoning-budget"  # answer at once: thinking first would take minutes on one CPU thread
-      - "0"
     healthcheck:  # the check in the image looks at port 8080
       test: ["CMD", "curl", "-f", "http://localhost:8787/health"]
       interval: 15s
@@ -162,7 +159,7 @@ services:
       TOMATO_GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
       TOMATO_MOCK_PROVIDER_URL: http://mock-provider:9000
       TOMATO_LLAMACPP_BASE_URL: ${LLAMACPP_BASE_URL:-http://llamacpp:8787/v1}
-      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-llamacpp}
+      TOMATO_DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-gemini}
       TOMATO_TEST_HOOKS: ${TOMATO_TEST_HOOKS:-0}
       TOMATO_CACHE_ENABLED: ${CACHE_ENABLED:-true}
       TOMATO_GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
