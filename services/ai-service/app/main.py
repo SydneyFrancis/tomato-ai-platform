@@ -12,7 +12,7 @@ from sqlalchemy import text as sa_text
 from . import otel_exporter
 from .cache import SemanticCache
 from .completions import handle_completions
-from .config import PROVIDER_GEMINI, PROVIDER_OLLAMA, PROVIDER_OPENAI, Settings
+from .config import PROVIDER_GEMINI, PROVIDER_GROQ, PROVIDER_OLLAMA, PROVIDER_OPENAI, Settings
 from .health_checker import HealthChecker
 from .database import create_engine, create_session_factory
 from .providers.gemini_provider import GeminiProvider
@@ -44,6 +44,9 @@ async def lifespan(app: FastAPI):
     if settings.gemini_api_key:
         providers[PROVIDER_GEMINI] = GeminiProvider(settings.gemini_api_key, settings.gemini_base_url)
         log.info("gemini provider configured")
+    if settings.groq_api_key:
+        providers[PROVIDER_GROQ] = OpenAIProvider(settings.groq_api_key, settings.groq_base_url)
+        log.info("groq provider configured")
     if settings.ollama_base_url:
         providers[PROVIDER_OLLAMA] = OllamaProvider(settings.ollama_base_url, settings.ollama_model)
         log.info("ollama provider configured at %s (model=%s)", settings.ollama_base_url, settings.ollama_model)
@@ -58,6 +61,7 @@ async def lifespan(app: FastAPI):
     rpm_limits = {
         PROVIDER_OPENAI: settings.openai_rpm_limit,
         PROVIDER_GEMINI: settings.gemini_rpm_limit,
+        PROVIDER_GROQ: settings.groq_rpm_limit,
         PROVIDER_OLLAMA: settings.ollama_rpm_limit,
     }
     rate_limiter = ProviderRateLimiter(rdb, rpm_limits)
