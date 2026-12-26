@@ -157,7 +157,7 @@ class CompletionService:
 
         self._save_to_cache(call, answer)
         self._trace(call, provider=name, answer=answer, fallback=fallback)
-        return ORJSONResponse(answer, headers={HEADER_PROVIDER: name})
+        return ORJSONResponse(answer, headers={HEADER_CACHE: "miss", HEADER_PROVIDER: name})
 
     async def _stream_response(
         self, call: Call, name: str, provider: OpenAIProvider, body: dict, *, fallback: bool,
@@ -167,7 +167,7 @@ class CompletionService:
         return StreamingResponse(
             self._relay(call, name, first, rest, fallback=fallback),
             media_type=sse.MEDIA_TYPE,
-            headers={HEADER_PROVIDER: name, "X-Accel-Buffering": "no"},
+            headers={HEADER_CACHE: "miss", HEADER_PROVIDER: name, "X-Accel-Buffering": "no"},
         )
 
     async def _relay(
@@ -189,6 +189,9 @@ class CompletionService:
             answer = sse.collect(chunks, call.req["model"])
             if self._guardrails_enabled:
                 _redact_response(answer)
+                content = _first_content(answer)
+                if content and guardrails.check_output(content):
+                    log.warning("output guardrail triggered on stream for %s", call.request_id)
             if complete:
                 self._save_to_cache(call, answer)
             self._trace(call, provider=name, answer=answer, status=status, fallback=fallback)

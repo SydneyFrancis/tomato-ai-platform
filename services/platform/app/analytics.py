@@ -18,12 +18,19 @@ class _Group:
     requests: int = 0
     errors: int = 0
     tokens: int = 0
+    cost_micro: int = 0
+    cache_hits: int = 0
+    fallbacks: int = 0
     latencies: list[float] = field(default_factory=list)
 
-    def add(self, latency: float, failed: bool, tokens: int) -> None:
+    def add(self, latency: float, failed: bool, tokens: int, cost_micro: int = 0,
+            cache_hit: bool = False, fallback: bool = False) -> None:
         self.requests += 1
         self.errors += failed
         self.tokens += tokens
+        self.cost_micro += cost_micro
+        self.cache_hits += cache_hit
+        self.fallbacks += fallback
         self.latencies.append(latency)
 
     def percentile(self, p: int) -> float:
@@ -63,16 +70,25 @@ def summarize(events: list[tuple[str, dict]]) -> dict:
         latency = float(event["latency_ms"])
         failed = int(event.get("status", 0)) >= ERROR_STATUS
         tokens = int(event.get("prompt_tokens", 0)) + int(event.get("completion_tokens", 0))
+        cost = int(event.get("cost_micro", 0))
+        cache_hit = str(event.get("cache_hit", "")).lower() in ("true", "1")
+        fallback = str(event.get("fallback", "")).lower() in ("true", "1")
         minute = int(_event_seconds(entry_id, event) // BUCKET_SECONDS) * BUCKET_SECONDS
         for group in (
             total, teams[event.get("tenant_id", PLATFORM)], providers[event.get("provider") or "none"], minutes[minute],
         ):
-            group.add(latency, failed, tokens)
+            group.add(latency, failed, tokens, cost, cache_hit, fallback)
         models[event.get("model") or "none"] += 1
 
     return {
         "total_requests": total.requests, "total_errors": total.errors, **total.rates,
-        "by_team": {tid: {**g.counts, **g.rates, "tokens": g.tokens} for tid, g in teams.items()},
+        "total_cost_micro": total.cost_micro,
+        "cache_hit_rate": round(total.cache_hits / total.requests * 100, 1) if total.requests else 0,
+        "fallback_rate": round(total.fallbacks / total.requests * 100, 1) if total.requests else 0,
+        "by_team": {
+            tid: {**g.counts, **g.rates, "tokens": g.tokens, "cost_micro": g.cost_micro}
+            for tid, g in teams.items()
+        },
         "by_provider": {name: {**g.counts, **g.rates} for name, g in providers.items()},
         "by_model": dict(models),
         "timeline": [

@@ -223,6 +223,8 @@ CREATE TABLE request_traces (                           -- no prompts, replies o
   latency_ms        real        NOT NULL,
   prompt_tokens     integer     NOT NULL DEFAULT 0,
   completion_tokens integer     NOT NULL DEFAULT 0,
+  cost_micro        bigint      NOT NULL DEFAULT 0,       -- micro-INR charged for this request
+  fallback          boolean     NOT NULL DEFAULT false,   -- true when a higher-priority provider failed first
   experiment_id     text,
   variant           text        CHECK (variant IN ('A', 'B')),
   created_at        timestamptz NOT NULL,

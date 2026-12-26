@@ -45,7 +45,7 @@ def test_different_questions_never_share_an_answer(a, b):
 async def test_the_same_question_in_other_words_is_a_hit(platform, again):
     first = await platform.ask("What's the refund policy for damaged goods?")
     second = await platform.ask(again)
-    assert "X-Tomato-Cache" not in first.headers and second.headers["X-Tomato-Cache"] == "hit"
+    assert first.headers["X-Tomato-Cache"] == "miss" and second.headers["X-Tomato-Cache"] == "hit"
     assert second.json() == first.json() and len(platform.upstreams["mock"].requests) == 1
     trace = (await platform.traces())[-1]
     assert (trace["provider"], trace["cache_hit"], trace["cost_micro"]) == ("cache", True, 0)
@@ -61,7 +61,7 @@ async def test_the_same_question_in_other_words_is_a_hit(platform, again):
 ], ids=str)
 async def test_what_else_makes_it_another_question(platform, change):
     await platform.ask("Hi there")
-    assert "X-Tomato-Cache" not in (await platform.ask("Hi there", **change)).headers
+    assert (await platform.ask("Hi there", **change)).headers["X-Tomato-Cache"] == "miss"
 
 
 @pytest.mark.asyncio

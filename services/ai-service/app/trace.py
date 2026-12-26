@@ -32,9 +32,12 @@ INSERT_TRACE = sa_text(
     "INSERT INTO request_traces "
     "(tenant_id, stream_id, request_id, trace_id, source, provider, model, "
     "status, latency_ms, prompt_tokens, completion_tokens, "
+    "cost_micro, fallback, "
     "experiment_id, variant, error_code, cache_hit, is_stream, created_at) "
     "VALUES (:tid, :sid, :rid, :trc, 'ai-service', :provider, :model, "
-    ":status, :latency, :ptok, :ctok, :eid, :var, :error, :hit, :stream, to_timestamp(:ts)) "
+    ":status, :latency, :ptok, :ctok, "
+    ":cost, :fallback, "
+    ":eid, :var, :error, :hit, :stream, to_timestamp(:ts)) "
     "ON CONFLICT DO NOTHING"
 )
 
@@ -75,6 +78,8 @@ async def _persist_event(db: async_sessionmaker, ev: dict[str, Any]) -> None:
             "latency": ev.get("latency_ms", 0),
             "ptok": ev.get("prompt_tokens", 0),
             "ctok": ev.get("completion_tokens", 0),
+            "cost": ev.get("cost_micro", 0),
+            "fallback": ev.get("fallback", False),
             "eid": ev.get("experiment_id"),
             "var": ev.get("variant"),
             "error": ev.get("error_code") or None,

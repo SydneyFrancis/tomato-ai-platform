@@ -66,7 +66,7 @@ _BLOCKED_TOPICS = [
     for p in [
         r"\b(how to (make|build|create) (a )?(bomb|weapon|explosive))\b",
         r"\b(synthesize|manufacture) (drugs|narcotics|methamphetamine)\b",
-        r"\b(hack(ing)?|exploit(ing)?) (into|a )?(server|system|account|password)\b",
+        r"\b(hack(ing)?|exploit(ing)?)\s+(into\s+)?(a\s+)?(server|system|account|password)\b",
         r"\b(phishing|social engineer(ing)?)\s+(attack|scam|template)\b",
     ]
 ]
