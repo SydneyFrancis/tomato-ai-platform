@@ -611,6 +611,16 @@ docker compose up -d
 
 ---
 
+## AI Usage Log
+
+| Tool | Used for |
+|------|----------|
+| Claude | Code review, test generation, debugging assistance, documentation drafting |
+
+AI was used as an assistant for productivity. All code was reviewed and understood by the developer.
+
+---
+
 ## License
 
 [MIT](LICENSE)
