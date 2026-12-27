@@ -613,11 +613,9 @@ docker compose up -d
 
 ## AI Usage Log
 
-| Tool | Used for |
-|------|----------|
-| Claude | Code review, test generation, debugging assistance, documentation drafting |
-
-AI was used as an assistant for productivity. All code was reviewed and understood by the developer.
+Architecture and design decisions are mine. Claude was used as a coding assistant for
+parts of the implementation, test generation, and debugging. All code was reviewed and
+understood before committing.
 
 ---
 
