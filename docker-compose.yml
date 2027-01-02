@@ -17,7 +17,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 256m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -66,7 +66,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 384m
     environment:
       PGUSER: replicator
       PGPASSWORD: ${REPLICATOR_PASSWORD:?set REPLICATOR_PASSWORD in .env}
@@ -171,7 +171,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2g
+          memory: 3g
     command:
       - "--host"
       - "0.0.0.0"
@@ -199,7 +199,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1536m
+          memory: 1g
     ports:
       - "127.0.0.1:${AI_SERVICE_PORT:-8000}:8000"
     environment:
@@ -238,7 +238,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 384m
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
       TOMATO_DATABASE_URL: postgresql://tomato_platform:${PLATFORM_DB_PASSWORD:?set PLATFORM_DB_PASSWORD in .env}@postgres:5432/tomato
@@ -272,7 +272,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256m
+          memory: 128m
     stop_grace_period: 40s  # longer than the gateway's own 35s shutdown
     environment:
       LISTEN_ADDR: ":8080"
@@ -299,7 +299,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256m
+          memory: 192m
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
       TOMATO_DATABASE_URL: postgresql://tomato_readonly:${READONLY_DB_PASSWORD:?set READONLY_DB_PASSWORD in .env}@postgres-readonly:5432/tomato
@@ -335,7 +335,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 256m
     ports:  # no login, so it is not routed publicly
       - "127.0.0.1:16686:16686"
     restart: unless-stopped
