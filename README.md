@@ -79,7 +79,7 @@ Checked on the live server on 26 Dec 2026, one request per model name.
 
 | Provider | Type | Models | Status |
 |----------|------|--------|--------|
-| **llama.cpp** | Self-hosted | qwen2.5:0.5b | Live |
+| **llama.cpp** | Self-hosted | qwen3:1.7b | Live |
 | **Groq** | Cloud (free tier) | qwen/qwen3.8-27b | Live |
 | **Gemini** | Cloud (free tier) | gemini-flash-lite-latest, gemini-flash-latest, gemini-3.5-flash-lite | Live |
 | **OpenAI** | Cloud | gpt-4o, gpt-4o-mini | Optional: works as soon as a key is set |
@@ -277,7 +277,7 @@ OpenAI-compatible endpoint. Supports `stream: true` and tool/function calling. P
 | `gpt-4*`, `gpt-3.5-turbo*` | OpenAI | gpt-4o, gpt-4o-mini, etc. |
 | `gemini-*` | Gemini | Through its OpenAI-compatible endpoint, like every provider |
 | `qwen/qwen3*`, `allam-2*`, `openai/gpt-oss*` | Groq | Cloud-hosted, free tier |
-| `qwen2.5*` | llama.cpp | Self-hosted, runs in Docker. It has one model, Qwen2.5-0.5B as `qwen2.5:0.5b`, whatever name is asked for |
+| `qwen3:1.7b*`, `qwen2.5*` | llama.cpp | Self-hosted, runs in Docker. It has one model, Qwen3-1.7B as `qwen3:1.7b`, whatever name is asked for |
 | `auto` | OpenAI | Becomes `gpt-4o-mini`; a team policy other than `default` then picks the provider order |
 | Anything else, including `mock` | `DEFAULT_PROVIDER` | Gemini unless changed |
 

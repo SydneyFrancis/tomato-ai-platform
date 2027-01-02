@@ -178,9 +178,9 @@ services:
       - "--port"
       - "8787"
       - "--hf-repo"  # downloaded on the first start
-      - "Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M"
+      - "unsloth/Qwen3-1.7B-GGUF:Q4_K_M"
       - "--alias"
-      - "qwen2.5:0.5b"
+      - "qwen3:1.7b"
       - "--ctx-size"
       - "2048"
       - "--threads"
