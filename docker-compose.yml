@@ -14,6 +14,10 @@ services:
       - "127.0.0.1:${REDIS_PORT:-16379}:6379"
     volumes:
       - redis-data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 512m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -37,6 +41,10 @@ services:
       - "max_wal_senders=3"
       - "-c"
       - "hot_standby=on"
+    deploy:
+      resources:
+        limits:
+          memory: 1g
     environment:
       POSTGRES_USER: tomato_owner
       POSTGRES_DB: tomato
@@ -55,6 +63,10 @@ services:
 
   postgres-readonly:
     image: pgvector/pgvector:pg17
+    deploy:
+      resources:
+        limits:
+          memory: 512m
     environment:
       PGUSER: replicator
       PGPASSWORD: ${REPLICATOR_PASSWORD:?set REPLICATOR_PASSWORD in .env}
@@ -87,6 +99,10 @@ services:
 
   migrate:
     image: pgvector/pgvector:pg17
+    deploy:
+      resources:
+        limits:
+          memory: 256m
     command: ["sh", "/db/init.sh"]
     environment:
       DATABASE_ADMIN_URL: postgresql://tomato_owner@postgres/tomato
@@ -104,6 +120,10 @@ services:
   backup:
     logging: *logging
     image: pgvector/pgvector:pg17
+    deploy:
+      resources:
+        limits:
+          memory: 256m
     init: true
     command: ["sh", "/db/backup.sh"]
     environment:
@@ -129,6 +149,10 @@ services:
   mock-provider:
     logging: *logging
     build: ./services/mock-provider
+    deploy:
+      resources:
+        limits:
+          memory: 128m
     ports:
       - "127.0.0.1:${MOCK_PORT:-9000}:9000"
     environment:
@@ -172,6 +196,10 @@ services:
   ai-service:
     logging: *logging
     build: ./services/ai-service
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
     ports:
       - "127.0.0.1:${AI_SERVICE_PORT:-8000}:8000"
     environment:
@@ -207,6 +235,10 @@ services:
   platform:
     logging: *logging
     build: ./services/platform
+    deploy:
+      resources:
+        limits:
+          memory: 512m
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
       TOMATO_DATABASE_URL: postgresql://tomato_platform:${PLATFORM_DB_PASSWORD:?set PLATFORM_DB_PASSWORD in .env}@postgres:5432/tomato
@@ -237,6 +269,10 @@ services:
   gateway:
     logging: *logging
     build: ./services/gateway
+    deploy:
+      resources:
+        limits:
+          memory: 256m
     stop_grace_period: 40s  # longer than the gateway's own 35s shutdown
     environment:
       LISTEN_ADDR: ":8080"
@@ -260,6 +296,10 @@ services:
   mcp-service:
     logging: *logging
     build: ./services/mcp-service
+    deploy:
+      resources:
+        limits:
+          memory: 256m
     environment:
       TOMATO_REDIS_URL: redis://redis:6379/0
       TOMATO_DATABASE_URL: postgresql://tomato_readonly:${READONLY_DB_PASSWORD:?set READONLY_DB_PASSWORD in .env}@postgres-readonly:5432/tomato
@@ -276,6 +316,10 @@ services:
   admin-ui:
     logging: *logging
     build: ./services/admin-ui
+    deploy:
+      resources:
+        limits:
+          memory: 128m
     ports:
       - "127.0.0.1:${ADMIN_UI_PORT:-3000}:3000"
     depends_on:
@@ -299,6 +343,10 @@ services:
   caddy:
     logging: *logging
     image: caddy:2-alpine
+    deploy:
+      resources:
+        limits:
+          memory: 128m
     ports:
       - "0.0.0.0:80:80"
       - "0.0.0.0:443:443"
